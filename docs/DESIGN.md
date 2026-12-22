@@ -146,38 +146,36 @@ Design rules:
 
 ## 5. Implementation plan
 
+The detailed per-phase notes, files and checks are in [PHASES.md](PHASES.md); the game members each phase touches
+are in [GAME-API.md](GAME-API.md). Summary and status:
+
 **Phase 0 — scaffold (done).** Git, `justfile`, csproj, assembly inspector, minimal compiling plugin.
 
-**Phase 1 — flight control and airframes (the foundation).**
+**Phase 1 — flight control and airframes (done).**
 `Api.cs` accessors and capability flags; hook `Aircraft.FilterInputs`; body-rate controller; SafeG/joint stress
-governor; ground-rush pull-out; airframe profile estimator + survey store + `-nppSurvey` run; profile-driven pull
-limits and energy floor for every server AI aircraft. Verification: survey two vanilla airframes against the
-reference numbers; no wing losses in a 10-minute dogfight run.
+governor; ground-rush pull-out; airframe profile estimator + measured-store loader; profile-driven pull limits and
+energy floor for every server AI aircraft. Verification: build; in-game profile/structure log lines and no wing
+losses (live test pending).
 
 **Phase 2 — survival (first playable payoff).**
 Missile-warning reaction using existing events, break/notch/beam/dive-to-clutter, terrain masking and valley running,
-flare/jammer discipline, counter-missile shots, gun defence. Verification: stock-AI duels and missile shots, log
-survival rates before/after.
+flare/jammer discipline, counter-missile shots, gun defence.
 
 **Phase 3 — dueling and shots.**
 Energy picture and style choice, hunt state machine, extend/re-engage, vertical fight, crank/drag-and-pump, snap
-shots, ripostes, over-the-shoulder shots, post-stall set, winchester/fuel retreat. Verification: same-airframe duels
-and jousts against stock AI (the reference mod's tests, reproduced) with logs of manoeuvre use.
+shots, ripostes, over-the-shoulder shots, post-stall set, winchester/fuel retreat.
 
 **Phase 4 — teamwork.**
 Read `UnitGroup`/`UnitFormation`; lead/wingman control, formation flying, bracket, deconfliction and splits, wingman
-target autonomy, rejoin/recall. Verification: multi-ship flights breaking into fights without collisions; flights
-holding formation.
+target autonomy, rejoin/recall.
 
 **Phase 5 — mission profiles.**
 Assignment and `missions.txt`; Intercept, CAP, Sweep, Escort, SEAD, Strike, CAS, Anti-Ship, helicopter attack;
-player `UnitCommand` respect; package sequencing in the stock mission framework. Verification: one stock mission per
-profile observed via diagnostics.
+player `UnitCommand` respect.
 
-**Phase 6 — polish.**
-Defaults per skill/bravery, per-feature toggles, performance pass (many aircraft), vanilla survey data, README,
-multiplayer server/no-mod-client check, compatibility check with aircraft mods installed in
-`BepInEx/plugins`.
+**Phase 6 — polish and tooling.**
+Live `-nppSurvey` flight-test runner and shipped vanilla survey data, performance pass, multiplayer server/no-mod
+client check, compatibility check with aircraft mods.
 
 ## 6. Risks and watch-outs
 

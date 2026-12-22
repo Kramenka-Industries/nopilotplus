@@ -1,6 +1,5 @@
 using System;
 using BepInEx;
-using BepInEx.Configuration;
 using BepInEx.Logging;
 using HarmonyLib;
 
@@ -9,7 +8,7 @@ namespace NoPilotPlus
     /// <summary>
     /// Gives every AI pilot better tactics and the mission profiles the stock AI lacks, with no new content of its
     /// own: no squadrons, intros, HUD or radio. Behaviour is decided on the server only, so a client running the mod
-    /// against a server without it changes nothing. See docs/DESIGN.md.
+    /// against a server without it changes nothing. See docs/DESIGN.md and docs/PHASES.md.
     /// </summary>
     [BepInPlugin(Guid, Name, Version)]
     public sealed class Plugin : BaseUnityPlugin
@@ -21,23 +20,18 @@ namespace NoPilotPlus
         internal static ManualLogSource Log;
         internal static Plugin Instance;
 
-        /// <summary>Master switch: off leaves the stock AI untouched.</summary>
-        internal static ConfigEntry<bool> Enabled;
-
-        /// <summary>Pilot skill at or above which advanced tactics (post-stall, crank, drag, SEAD) are flown.</summary>
-        internal static ConfigEntry<float> AdvancedSkill;
-
         private Harmony harmony;
 
         private void Awake()
         {
             Instance = this;
             Log = Logger;
-            Enabled = Config.Bind("General", "Enabled", true, "Use the improved AI. Off leaves the stock AI untouched.");
-            AdvancedSkill = Config.Bind("General", "AdvancedSkill", 0.8f,
-                "Mission-editor skill at or above which a pilot flies the advanced tactics: missile defence, cranking, post-stall manoeuvres, mission profiles. Lower-skill pilots get the simpler improvements only.");
+            Settings.Bind(base.Config);
 
             harmony = new Harmony(Guid);
+            FlightPatches.Apply(harmony);
+            if (Failed.Count > 0)
+                Log.LogWarning($"{Name}: {Failed.Count} feature(s) could not be patched and are off: {string.Join(", ", Failed)}.");
             Log.LogInfo($"{Name} {Version} loaded.");
         }
 

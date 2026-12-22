@@ -1,0 +1,129 @@
+using System;
+using HarmonyLib;
+using UnityEngine;
+
+namespace NoPilotPlus
+{
+    /// <summary>
+    /// Phase 1 hooks: flight control and airframe limits.
+    /// - Aircraft.FilterInputs postfix: the mod's controller writes the surfaces (ground-rush pull-ups now).
+    /// - ControlsFilter.FlyByWire.Filter prefix/postfix: cap AI load factors by the structure governor and let
+    ///   skilled pilots use a little of the airframe's structural margin above the stock g limit.
+    /// - AutopilotPlane.AutoAim prefix: full steering effort while above the airframe's energy floor.
+    /// A mission load resets the per-aircraft caches.
+    /// </summary>
+    internal static class FlightPatches
+    {
+        private struct Saved
+        {
+            public bool Changed;
+            public float G, Alpha;
+        }
+
+        internal static void Apply(Harmony harmony)
+        {
+            Plugin.Patch("flight control in FilterInputs",
+                AccessTools.Method(typeof(Aircraft), nameof(Aircraft.FilterInputs)),
+                postfix: nameof(FilterInputsPostfix), owner: typeof(FlightPatches));
+
+            Plugin.Patch("structure cap and limiter lift",
+                AccessTools.Method(typeof(ControlsFilter.FlyByWire), nameof(ControlsFilter.FlyByWire.Filter)),
+                prefix: nameof(FlyByWirePrefix), postfix: nameof(FlyByWirePostfix), owner: typeof(FlightPatches));
+
+            Plugin.Patch("energy-fighting steering effort",
+                AccessTools.Method(typeof(AutopilotPlane), nameof(AutopilotPlane.AutoAim), new[]
+                {
+                    typeof(GlobalPosition), typeof(bool), typeof(bool), typeof(bool),
+                    typeof(float), typeof(float), typeof(bool), typeof(float), typeof(Vector3),
+                }),
+                prefix: nameof(AutoAimPrefix), owner: typeof(FlightPatches));
+
+            Plugin.Patch("reset flight state per mission",
+                AccessTools.Method(typeof(MissionManager), nameof(MissionManager.SetMission)),
+                postfix: nameof(SetMissionPostfix), owner: typeof(FlightPatches));
+        }
+
+        private static void SetMissionPostfix()
+        {
+            Controller.Reset();
+            Stress.Reset();
+        }
+
+        private static void FilterInputsPostfix(Aircraft __instance)
+        {
+            Controller.Hook(__instance);
+        }
+
+        /// <summary>
+        /// Never asks an AI aircraft for more g than its structure holds (whatever the stock limit says), and lets a
+        /// skilled pilot above the low-altitude floor use up to 1.25 x the stock limit, capped by MaxPullG and the
+        /// structure limit. Other fly-by-wire limits are left to the stock filter.
+        /// </summary>
+        private static void FlyByWirePrefix(ControlsFilter.FlyByWire __instance, Aircraft aircraft, out Saved __state)
+        {
+            __state = default;
+            try
+            {
+                if (!Settings.Enabled.Value) return;
+                if (!Api.IsAi(aircraft) || !Api.IsFixedWing(aircraft) || !Api.IsCombatAi(aircraft)) return;
+                float stock = Api.GLimit(__instance);
+                if (stock <= 0.1f) return;
+                float alpha = Api.AlphaLimit(__instance);
+                var profile = Settings.AirframeProfiles.Value ? Profiles.For(aircraft) : null;
+
+                bool governor = Settings.StressGovernor.Value;
+                if (governor) Stress.Measure(aircraft);
+                float g = stock;
+                if (governor)
+                {
+                    float safe = Stress.SafeG(aircraft, profile);
+                    g = Mathf.Min(g, Mathf.Max(3f, safe));
+                    if (Settings.Limiter.Value && Api.Skilled(aircraft) && aircraft.radarAlt >= Settings.LowAltitudeFloor.Value)
+                    {
+                        float stockLimit = profile != null && profile.GLimit > 1f ? profile.GLimit : stock;
+                        float wanted = Mathf.Min(Settings.MaxPullG.Value, Mathf.Max(stock, stockLimit * 1.25f));
+                        g = Mathf.Max(g, Mathf.Min(wanted, safe));
+                    }
+                }
+                if (Mathf.Approximately(g, stock) && Mathf.Approximately(alpha, Api.AlphaLimit(__instance))) return;
+                __state = new Saved { Changed = true, G = stock, Alpha = alpha };
+                Api.SetGLimit(__instance, g);
+            }
+            catch (Exception ex)
+            {
+                Plugin.Log.LogWarning("AI fly-by-wire limit failed: " + ex.Message);
+            }
+        }
+
+        private static void FlyByWirePostfix(ControlsFilter.FlyByWire __instance, Saved __state)
+        {
+            if (!__state.Changed) return;
+            Api.SetGLimit(__instance, __state.G);
+            Api.SetAlphaLimit(__instance, __state.Alpha);
+        }
+
+        /// <summary>
+        /// AutoAim eases its turn and bank by airspeed/corner speed unless effort exceeds 1. A skilled pilot above its
+        /// airframe's energy floor gets the full-effort steering; below it the stock, gentler turn lets it rebuild
+        /// speed.
+        /// </summary>
+        private static void AutoAimPrefix(AutopilotPlane __instance, ref float effort)
+        {
+            try
+            {
+                if (!Settings.Enabled.Value || !Settings.EnergyFight.Value) return;
+                Aircraft aircraft = __instance != null ? __instance.aircraft : null;
+                if (!Api.IsAi(aircraft) || !Api.IsFixedWing(aircraft) || !Api.IsCombatAi(aircraft)) return;
+                if (aircraft.radarAlt < Settings.LowAltitudeFloor.Value) return;
+                if (!Api.Skilled(aircraft)) return;
+                float corner = Api.CornerSpeed(aircraft);
+                float floor = Settings.AirframeProfiles.Value ? (Profiles.For(aircraft)?.EnergyFloor ?? 0.55f) : 0.55f;
+                if (aircraft.speed >= corner * floor) effort = Mathf.Max(effort, 1.01f);
+            }
+            catch (Exception ex)
+            {
+                Plugin.Log.LogWarning("AI energy-fighting effort failed: " + ex.Message);
+            }
+        }
+    }
+}

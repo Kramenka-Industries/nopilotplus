@@ -11,8 +11,9 @@ missile defence (break, notch, terrain masking, countermeasures, counter-missile
 autonomy, and the mission profiles the stock AI lacks (intercept, CAP, escort, sweep, SEAD, strike, CAS, anti-ship,
 helicopter attack).
 
-See [docs/DESIGN.md](docs/DESIGN.md) for the full design, what is taken from the reference mod NO Aces High (MIT) and
-what is not, and the implementation plan.
+See [docs/DESIGN.md](docs/DESIGN.md) for the design and what is taken from the reference mod NO Aces High (MIT) and
+what is not, [docs/PHASES.md](docs/PHASES.md) for the per-phase implementation notes and status, and
+[docs/GAME-API.md](docs/GAME-API.md) for the game members the mod hooks.
 
 ## Build and install
 

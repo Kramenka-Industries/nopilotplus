@@ -1,0 +1,151 @@
+# Implementation phases and notes
+
+Companion to [DESIGN.md](DESIGN.md) (what and why) and [GAME-API.md](GAME-API.md) (the members hooked). Each phase
+ends with a build and a check that nothing in the stock game regressed. Status is at the top of each phase.
+
+Guiding rules for every phase:
+
+- Server only: every sim write is behind `Api.IsAi(aircraft)` (`IsServer && Player == null`) or an explicit
+  server check. A client without the mod (or the mod on a stock server) must see zero change.
+- Every Harmony target goes through `Plugin.Patch`, which logs and disables one feature if the game moved it.
+- All game state is read through `Api.cs`; private members by cached `Accessors`/`FieldRef`, never layout offsets.
+- Log a feature's decisions at `Info` only on state changes, never per frame. Per-frame work is one dictionary
+  lookup and arithmetic; no allocations in `FixedUpdate`/`FilterInputs`.
+- Pull limits are enforced before the airframe is asked to exceed them: the controller caps pitch rate by safe g at
+  the current speed, and the structure governor caps by measured joint load.
+
+## Phase 0 — scaffold (done)
+
+Git repo, `justfile` (`build`, `install`, `inspect`), `NoPilotPlus.csproj` (netstandard2.1, C# latest, references
+from the installed game folder), `tools/AssemblyInspector`, `Plugin.cs` with the safe `Plugin.Patch` registry and
+`Config`, design docs.
+
+## Phase 1 — flight control and airframe profiles (done; in-game checks pending)
+
+Goal: every server AI aircraft flies with airframe-appropriate limits, never exceeds its structure, recovers from a
+dive into the ground, and fights better when it has energy. This is the foundation the later manoeuvres drive.
+
+Files and responsibilities:
+
+- `Api.cs` — capability-checked accessors:
+  - `IsAi(a)`: `a.IsServer && a.Player == null && !a.disabled`.
+  - `IsFixedWing(a)`: `GetControlsFilter()` is not `HeloControlsFilter`.
+  - `IsCombatAi(a)`: pilot `currentState is AIPilotCombatModes` (excludes taxi/takeoff/landing/player).
+  - `FlightSkill(a)`: `a.skill` clamped; `Skilled(a)`: `skill >= AdvancedSkill`.
+  - `FlyByWire` private fields (`gLimitPositive`, `alphaLimiter`, `maxRollAngularVel`) through `FieldRef`.
+  - `Aircraft.GetInputs()`, `CockpitRB()`, `GetAircraftParameters()`, `GetMaxThrust`, `GetMaxPower`.
+  - `RelaxedStabilityController` lookup by type name (optional; absent in 0.35.x, present in newer/modded builds).
+- `Flight/Airframes.cs` — `AirframeProfile` and `Profiles`:
+  - Static read from the live aircraft: mass (parts sum, else `definition.mass`, else `rb.mass`), wing area
+    (`AeroPart.WingArea` sum), thrust (`GetMaxThrust`, engine fallback; propeller `power * 0.8 / cornerSpeed`),
+    corner/top speed and g limit (`AircraftParameters`), FBW AoA/g/roll limits, thrust vectoring (any engine
+    component with a `Vector3 thrustVectoring` field, `x != 0`), relaxed stability, guns, longest air-to-air missile
+    range, `roleIdentity.antiAir`.
+  - Measured store: `BepInEx/config/NoPilotPlus/airframe-profiles.json` (same shape as the reference mod so a file
+    from its survey can be reused). Measured values replace estimated ones per airframe.
+  - Estimator coefficients from the reference survey (AI-NOTES): sustained turn, bleed, acceleration, roll, slow
+    pitch; fleet thresholds (turn fighter 14.5 deg/s, fleet accel 6.5 m/s²) overridable from the store.
+  - Derived tactics: `Style` (`striker`/`turn`/`interceptor`/`heavy`/`energy`/`balanced`), `HuntRateScale`,
+    `EnergyFloor`, `ExtendAndReengage`, `BreakEarly`, `PostStallSuits`, `JoustAverse`, `Departs`.
+  - Cached per airframe key (`jsonKey` or name); logged once at creation. Not cached while `weaponStations` is empty
+    (loadout not initialised yet).
+- `Flight/Stress.cs` — the structure governor:
+  - `Structure` per live aircraft: worst joint `currentForce/breakForce` (torque likewise), `Kg`/`Kq` worst readings
+    (`stress = g * (Kg + Kq * v²)`), breaking g at speed = `1 / max(Kg, Kq v²)`, 1%/s decay to 90% of the worst
+    reading. Readings only in complex physics (`!simplePhysics`), aero parts with joints.
+  - `SafeG(a)`: `AdvancedMaxG` (default 12) capped by 70% of breaking g at the current speed, eased down to half as
+    joint stress goes 60%→90%. Easing fallback when no measurement yet: 1.5 x the stock g limit (estimated break)
+    capped at `AdvancedMaxG`.
+  - `RushG(a)`: 95% of breaking g (5–9 g) for a ground pull-out; `GroundRush(a, out need)`: dive angle and the
+    height needed to pull out at 85% of `RushG`, plus a second of reaction; true when `radarAlt < need * 1.5 + 50`.
+- `Flight/Controller.cs` — body-rate control and attitude helpers:
+  - `ApplyRates(a, worldOmega, throttle, k)`: transform world angular velocity into the cockpit frame, clamp
+    rates (pitch ±3, yaw ±2, roll ±5 rad/s), cap pitch by `SafeG * 9.81 / speed` while the wing flies (AoA < 25°)
+    or always above 170 m/s, slow the rudder and roll above 170 m/s with dynamic pressure, then proportional
+    surface commands with the game's signs (pitch/yaw `-3 (rate - target)`, roll `+1.2 (rate - target)`).
+  - `Turn(from, to, gain, max)` axis-angle turn, `KeepUp` roll-to-level, `FlatOf`, `BankAngle`, `AoA`, `PullUp`.
+  - `Hook(a)` (called from the `FilterInputs` postfix): ground-rush pull-up for combat AI; later phases add
+    manoeuvres here in priority order (deconflict → defence → manoeuvre → hunt).
+- `Flight/Patches.cs` — Harmony entry points:
+  - `Aircraft.FilterInputs` postfix → `Controller.Hook`.
+  - `ControlsFilter.FlyByWire.Filter` prefix/postfix → limiter: for AI aircraft, cap `gLimitPositive` at `SafeG`
+    (never ask more than the airframe takes, whatever the stock limit says); skilled pilots may also raise it to
+    `min(AdvancedMaxG, 1.25 x stock g limit)` when they have the energy and height (radar alt > 300 m).
+  - `AutopilotPlane.AutoAim` prefix → energy floor: skilled AI above `cornerSpeed * profile.EnergyFloor` gets
+    `effort = max(effort, 1.01)`; below it the stock proportional turn lets it rebuild speed.
+  - Optional structure log line at first measurement (`<name> structure: joints at N% of break load at X g, ...`).
+
+Checks: `just build`; in a free-flight or quick mission with AI jets, log shows one profile line per airframe and a
+structure line on the first fast pull; no wing losses in a multi-minute furball; ground-rush pull-ups on a low
+dive; helicopter and player aircraft untouched.
+
+The live flight-test survey runner (spawn, park a camera, measure acceleration/turn/roll/slow pitch, write the store)
+stays in Phase 6 tooling: the store format and estimator are fixed now so it can be added without touching flight.
+
+## Phase 2 — survival
+
+- Missile warning from the game's events (`MissileWarning.onMissileWarning`, `AICombat_OnRegisterMissile`), threat
+  lifetime and nearest inbound; launch warning for radar missiles.
+- Break (IR/radar), notch/beam (AoA-limited, corner-speed aware, dive to clutter), low variants; roll-rate and
+  skill-scaled reaction delay; flare/jammer timing; terrain masking/valley running; ridge bait; gun defence.
+- Counter-missile shots (anti-missile rating ≥ 0.2, threat/cost scoring, last-missile rule, skill gate).
+- All defensive manoeuvres run through `Controller.ApplyRates` in the `FilterInputs` hook, highest priority after
+  deconfliction; hand back to stock AI on abort/failure.
+
+Checks: log lines on every defensive manoeuvre and its outcome; before/after survival rate in scripted missile
+shots; no ground impact from a low break or notch.
+
+## Phase 3 — dueling and shots
+
+- Energy picture (`EnergyPicture`: energy height, turn ratio, climb ratio; out-turns / out-climbs / outmatched).
+- Hunt state machine: approach, merge (one/two-circle choice), lead pursuit with lead computing, yo-yo, pincer with
+  a group mate, extend/re-attack (profiles with `ExtendAndReengage`), vertical energy trap, disengage.
+- Joust logic: crank for `JoustAverse` profiles, drag-and-pump when the bandit has the longer shot, shoot first.
+- Post-stall set for `PostStallSuits`: Cobra, Kulbit, J-turn/Herbst, bell, break-turn; bail-out hold-off; AoA
+  governor (`HuntAoACap`).
+- Shots: riposte (any moment a hostile is on the nose), snap shot, over-the-shoulder radar shot while extending,
+  gun lead; all through `WeaponManager`; friendly line-of-fire check.
+- Retreat on winchester/low fuel (fuel share config), running away from the target area, not to a runway.
+- Skill gates: skilled pilots fly the full set; low skill gets the basics (break, extend, energy sense).
+
+Checks: same-airframe duels against stock AI; joust runs (survival rate logged); no ejection mid-manoeuvre; no
+breakups (Phase 1 governor); every manoeuvre logged at start and end with reason.
+
+## Phase 4 — teamwork
+
+- Read `UnitGroup`/`UnitFormation`/`UnitGroupMember` on spawn; classify lead/wingman; respect `detached`.
+- Lead flies a calm ingress in formation mode; wingmen fly the slot (`Formation.cs`): feed-forward lead velocity
+  plus slot swing, correction capped, AoA-compensated nose, lead's bank, throttle trim, 30 m spacing.
+- Bracket on the way in (wingmen 35° off the line, alternating); formation break into the fight with split headings;
+  deconfliction (closest approach prediction, vertical separation) always on for groupmates.
+- Wingman autonomy: most urgent threat, target's wingmen, unescorted support aircraft; at most half the flight;
+  leash, recall, rejoin; bravery scales readiness.
+- Rejoin after the fight; formation reassembly before escort/CAP station.
+
+Checks: 4-ship breaks into a fight with no collisions (closest approach logged); formation held within tens of metres
+on ingress; wingmen call split/rejoin.
+
+## Phase 5 — mission profiles
+
+- `Mission` enum + assignment: `missions.txt` override → player order → inference (ARM → SEAD; bomb/anti-ship →
+  strike/anti-ship; light guns/rockets → CAS; escort when a transport/AWACS/bomber group has fighters; otherwise
+  fighter/CAP/intercept).
+- Intercept (raid vector, sort), CAP (station loiter, engage, return), sweep (search ahead of a package), escort
+  (stay with the protected aircraft, engage threats to it), SEAD (emitting radars, ARM shots, standoff outside the
+  ring), strike (target order, pop-up/toss/loft/ripple release), CAS (work the fight area, priority to units
+  fighting friendly troops then air defences), anti-ship (standoff or mast-height runs by ship value/threat),
+  helicopter attack (low terrain-following, pop-up to line of sight, retreat on threat).
+- Orders: `UnitCommand` destination from a player becomes the station/attack point; a later player order overrides
+  inferred points.
+- `missions.txt` format documented in the README: `pattern = role[@x,y,alt]`, patterns match unit name, unique name,
+  group name or aircraft type (glob, case-insensitive).
+
+Checks: one stock mission per profile observed through diagnostics; a player moving a group sees it go there and
+perform the profile there.
+
+## Phase 6 — polish and tooling
+
+- Live flight-test survey runner (`-nppSurvey`, `-nppOnly "Name"`): spawn/park, measure, merge into the store.
+- Vanilla survey file shipped in the repo; README profile table.
+- Performance pass with many aircraft (all decisions 1–2 Hz, no allocations); multiplayer check with a stock client.
+- Compatibility pass with installed aircraft mods; per-feature toggles and defaults review.
