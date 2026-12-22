@@ -257,23 +257,49 @@ target choice, and echelon/route-level mission cooperation (Phase 5 escorts).
 Checks: logged lines for holding, break with reason, slot entry, splits/rejoins and deconfliction; two- and
 four-ship flights hold formation on the way in and break into a fight with no collisions.
 
-## Phase 5 — mission profiles
+## Phase 5 — mission profiles (done; helicopter profiles and per-profile standoff rules deferred)
 
-- `Mission` enum + assignment: `missions.txt` override → player order → inference (ARM → SEAD; bomb/anti-ship →
-  strike/anti-ship; light guns/rockets → CAS; escort when a transport/AWACS/bomber group has fighters; otherwise
-  fighter/CAP/intercept).
-- Intercept (raid vector, sort), CAP (station loiter, engage, return), sweep (search ahead of a package), escort
-  (stay with the protected aircraft, engage threats to it), SEAD (emitting radars, ARM shots, standoff outside the
-  ring), strike (target order, pop-up/toss/loft/ripple release), CAS (work the fight area, priority to units
-  fighting friendly troops then air defences), anti-ship (standoff or mast-height runs by ship value/threat),
-  helicopter attack (low terrain-following, pop-up to line of sight, retreat on threat).
-- Orders: `UnitCommand` destination from a player becomes the station/attack point; a later player order overrides
-  inferred points.
-- `missions.txt` format documented in the README: `pattern = role[@x,y,alt]`, patterns match unit name, unique name,
-  group name or aircraft type (glob, case-insensitive).
+Files:
 
-Checks: one stock mission per profile observed through diagnostics; a player moving a group sees it go there and
-perform the profile there.
+- `Missions/Profiles.cs` — `MissionKind` (fighter, cap, sweep, intercept, escort, sead, strike, cas, antiship) and
+  `MissionProfile` (kind, optional station `@x,y,alt[,radius]` in mission map coordinates, escort's protected
+  aircraft). Assignment, first match wins:
+  1. `BepInEx/config/NoPilotPlus/missions.txt` (created with a commented template on first run, re-read on change or
+     mission load): a line `pattern = role [@x,y,alt[,radius]]`; pattern is a case-insensitive glob matched against
+     the aircraft type name (`definition.unitName`), the unit's own `unitName` and its flight group's display name
+     and unique name. Malformed lines are logged with the line number and skipped.
+  2. Inference from the aircraft and its loadout: anti-radar missile -> SEAD; no air-to-air missile and bombs /
+     anti-surface missiles -> Strike; air-to-surface weapons on a low anti-air role aircraft -> CAS; an air-to-air
+     armed aircraft near a friendly support aircraft (no gun, no air-to-air missiles) within 12 km -> Escort (the
+     support aircraft protected); otherwise Fighter. Logged once per aircraft: `Mission <type>: <kind> (source)`.
+- `Missions/Orders.cs` — what the profile does on top of the stock AI (its release gates still decide firing):
+  - **Target choice** (postfix on `AssessHQTargets`): every hostile in the side's tracking database that a loaded
+    station can engage (stock `CombatAI.AnalyzeTarget`, so waiting targets and zero-opportunity targets are skipped)
+    is scored `opportunity x (1 + threat) / range` as the stock does, times a profile weight: SEAD 4x emitting
+    radar (`Radar.IsOperational`), 1.5x air defence; Anti-ship 4x ships; Strike 2x air defence, 1.5x ships and
+    buildings, 1 + strategic priority otherwise; CAS 2.5x units within 1.5 km of friendly ground vehicles, 1.5x air
+    defence; Intercept 4x aircraft; CAP 3x aircraft; Escort 4x aircraft within `EscortEngageRange` (15 km) of the
+    protected aircraft. The stock pick stands whenever nothing scores; the chosen target, station, weapon info and
+    tracking entry are written through `Api.SetTarget`.
+  - **Steering** (postfix on `RunEvadeMode`, never during a missile warning): when the profile has no current target
+    to fly to, the stock destination is replaced: **CAP** orbits its station (circle of `CapOrbitRadius`, 4 km) and
+    only comes off the orbit for a target inside `CapEngageRange` (25 km); **Sweep/Intercept** fly toward the
+    nearest hostile aircraft's known position, else their station, else the nearest mission objective; **Escort**
+    flies trail 400 m behind and 150 m above the protected aircraft; **SEAD** flies toward the nearest emitting
+    radar. Destination altitude is set from the station (`@x,y,alt`).
+  - **Staying on station**: `Retreat`'s `Pilot.SwitchState` prefix now also blocks the stock landing switch for a
+    skilled CAP/Sweep aircraft that still has fuel above `RetreatFuel` and ammunition (`MissionProfiles.KeepsStation`).
+- Settings (`[Missions]`): `Enabled`, `CapOrbitRadius` (4000), `CapEngageRange` (25000), `EscortEngageRange` (15000).
+- Note: aircraft are not `ICommandable` in 0.35 (no player move/attack order for aircraft groups), so there is no
+  player-order override; the mission author's `missions.txt` is the override.
+
+Deferred: helicopter combat profiles (`AIHeloCombatState`), a dedicated per-profile standoff/launch geometry for SEAD
+against long-range SAMs beyond the stock threat avoidance, and package sequencing across a flight group (SEAD first,
+then strikers) beyond each aircraft's own profile.
+
+Checks: `Mission ...` log lines per aircraft with the source; CAP orbiting the station and engaging in range; SEAD
+picking emitting radars; Strike/CAS/Anti-ship priorities visible in the chosen targets; Escort trailing the protected
+aircraft; no landing while on CAP.
 
 ## Phase 6 — polish and tooling
 

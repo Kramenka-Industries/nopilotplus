@@ -104,6 +104,18 @@ namespace NoPilotPlus
         /// <summary>Wingmen may peel off after their own targets (cover, support aircraft).</summary>
         internal static ConfigEntry<bool> Wingmen;
 
+        /// <summary>Mission profiles (CAP, sweep, intercept, escort, SEAD, strike, CAS, anti-ship) and missions.txt.</summary>
+        internal static ConfigEntry<bool> Missions;
+
+        /// <summary>CAP orbit radius around the station point (m).</summary>
+        internal static ConfigEntry<float> CapOrbitRadius;
+
+        /// <summary>CAP engages hostiles within this distance of itself or its station (m) before returning to the orbit.</summary>
+        internal static ConfigEntry<float> CapEngageRange;
+
+        /// <summary>Escorts engage hostiles within this distance of the protected aircraft (m).</summary>
+        internal static ConfigEntry<float> EscortEngageRange;
+
         /// <summary>Skilled pilots overload air defences with enough missiles in the air at once.</summary>
         internal static ConfigEntry<bool> Saturation;
 
@@ -176,6 +188,14 @@ namespace NoPilotPlus
                 "Longest time (s) a flight holds formation before breaking anyway.");
             Wingmen = file.Bind("Teamwork", "Wingmen", true,
                 "Skilled wingmen peel off after their own targets once the formation is broken: a hostile on a flight mate's tail, or an unescorted support aircraft. At most half the flight; the lead never leaves its fight.");
+            Missions = file.Bind("Missions", "Enabled", true,
+                "AI aircraft fly mission profiles: from missions.txt when a rule matches, else inferred from the aircraft's role and loadout. Target choice and station keeping follow the profile; the stock release gates still decide when weapons fire.");
+            CapOrbitRadius = file.Bind("Missions", "CapOrbitRadius", 4000f,
+                "CAP aircraft orbit their station point on a circle of this radius (m).");
+            CapEngageRange = file.Bind("Missions", "CapEngageRange", 25000f,
+                "CAP aircraft engage hostiles inside this distance (m) of themselves before returning to the orbit; also the default station radius.");
+            EscortEngageRange = file.Bind("Missions", "EscortEngageRange", 15000f,
+                "Escorts engage hostiles inside this distance (m) of the aircraft they protect.");
             Saturation = file.Bind("Tactics", "Saturation", true,
                 "Skilled AI pilots attack an air-defence target with enough missiles in the air at once to overload its interceptors, firing the extra shots themselves when other aircraft have not already put them in the air.");
             SaturationExtraMax = file.Bind("Tactics", "SaturationExtraMax", 3,

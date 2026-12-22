@@ -173,7 +173,7 @@ shots, ripostes, over-the-shoulder shots, post-stall set, winchester/fuel retrea
 Read `UnitGroup`/`UnitFormation`; lead/wingman control, formation flying, bracket, deconfliction and splits, wingman
 target autonomy, rejoin/recall.
 
-**Phase 5 — mission profiles.**
+**Phase 5 — mission profiles (done).**
 Assignment and `missions.txt`; Intercept, CAP, Sweep, Escort, SEAD, Strike, CAS, Anti-Ship, helicopter attack;
 player `UnitCommand` respect.
 

@@ -149,6 +149,29 @@ namespace NoPilotPlus
             TryFieldRef<AIPilotCombatModes, bool>("aimVelocity");
         private static readonly AccessTools.FieldRef<AIPilotCombatModes, List<Missile>> MissileAlertsRef =
             TryFieldRef<AIPilotCombatModes, List<Missile>>("missileAlerts");
+        private static readonly AccessTools.FieldRef<AIPilotCombatModes, WeaponInfo> CurrentWeaponInfoRef =
+            TryFieldRef<AIPilotCombatModes, WeaponInfo>("currentWeaponInfo");
+        private static readonly AccessTools.FieldRef<AIPilotCombatModes, TrackingInfo> CurrentTargetTrackingRef =
+            TryFieldRef<AIPilotCombatModes, TrackingInfo>("currentTargetTracking");
+
+        /// <summary>Replace the stock combat state's current target and weapon station (used by mission profiles).</summary>
+        internal static void SetTarget(AIPilotCombatModes state, Unit target, WeaponStation station, TrackingInfo tracking)
+        {
+            if (state == null) return;
+            try
+            {
+                if (CurrentTargetRef != null) CurrentTargetRef(state) = target;
+                if (CurrentWeaponInfoRef != null) CurrentWeaponInfoRef(state) = station != null ? station.WeaponInfo : null;
+                if (CurrentTargetTrackingRef != null) CurrentTargetTrackingRef(state) = tracking;
+                var a = AircraftOf(state);
+                var wm = a != null ? a.weaponManager : null;
+                if (wm == null) return;
+                if (station != null) wm.currentWeaponStation = station;
+                wm.ClearTargetList();
+                if (target != null) wm.AddTargetList(target);
+            }
+            catch { /* target update only */ }
+        }
         private static readonly AccessTools.FieldRef<PilotBaseState, GlobalPosition> DestinationRef =
             TryFieldRef<PilotBaseState, GlobalPosition>("destination");
         private static readonly AccessTools.FieldRef<PilotBaseState, Aircraft> StateAircraftRef =
@@ -164,6 +187,14 @@ namespace NoPilotPlus
             if (state == null || StateAircraftRef == null) return null;
             try { return StateAircraftRef(state); }
             catch { return null; }
+        }
+
+        /// <summary>Steering override: fly to this destination only (terrain following and height left as set).</summary>
+        internal static void SteerDestination(AIPilotCombatModes state, GlobalPosition destination)
+        {
+            if (state == null || DestinationRef == null) return;
+            try { DestinationRef(state) = destination; }
+            catch { /* steering only */ }
         }
 
         /// <summary>Steering override for the AI's combat state: fly to <paramref name="destination"/> with terrain following at <paramref name="height"/>.</summary>

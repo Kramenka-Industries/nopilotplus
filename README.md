@@ -27,3 +27,21 @@ Use `just inspect AIPilotCombatModes` to inspect the installed game assembly; se
 [inspector guide](tools/AssemblyInspector/README.md).
 
 The plugin's settings live in `BepInEx/config/ki.nopilotplus.cfg` (also visible in BepInEx Configuration Manager).
+
+## Mission profiles
+
+AI aircraft are given a mission profile: `cap`, `sweep`, `intercept`, `escort`, `sead`, `strike`, `cas` or `antiship`
+(otherwise a plain `fighter`). Assign one in `BepInEx/config/NoPilotPlus/missions.txt` (created with a template on
+first run):
+
+    # pattern = role [@x,y,alt[,radius]]
+    *Gandiva*  = cap @ 12000,3000,-4000,5000
+    *Vagrant*  = sead
+    *Medusa*   = cas
+    *Darkreach* = strike
+
+The pattern is a case-insensitive glob (`*`, `?`) matched against the aircraft type, the unit's name or its flight
+group's name. The station is in the mission file's map coordinates (x, altitude y, z) and the radius in metres.
+Anything not matched is inferred from what the aircraft carries (anti-radar missiles -> SEAD, bombs or anti-surface
+missiles with no air-to-air missiles -> strike, ground-attack aircraft -> CAS, a fighter near support aircraft ->
+escort, otherwise the stock fighter).

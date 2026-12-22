@@ -78,6 +78,9 @@ namespace NoPilotPlus
             Fight.Reset();
             Retreat.Reset();
             Shots.Reset();
+            Orders.Reset();
+            MissionProfiles.Reset();
+            Profiles.ResetCache();
         }
 
         private static bool ConfigLooksLikeAi(Aircraft a) => a != null && a.IsServer && a.Player == null && !a.disabled;
