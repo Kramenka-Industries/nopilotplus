@@ -1,0 +1,28 @@
+# No Pilot Plus
+
+A BepInEx 5 mod for **Nuclear Option** that gives AI pilots better tactics and more mission profiles, without adding
+any content of its own: no squadrons, no intros, no HUD, no radio, no music. It hooks the stock AI on the server only
+and flies the aircraft the mission already gave them, with the weapons and countermeasures they already carry.
+
+Pilot quality comes from the mission editor's `skill` and `bravery` sliders; flights come from the mission editor's
+unit groups and formations; player group orders are respected. The rest is airframe-derived tactics: energy fighting,
+missile defence (break, notch, terrain masking, countermeasures, counter-missile shots), guns and missile shots
+(riposte, over-the-shoulder, snap), post-stall manoeuvres for airframes that can, formation flying and wingman
+autonomy, and the mission profiles the stock AI lacks (intercept, CAP, escort, sweep, SEAD, strike, CAS, anti-ship,
+helicopter attack).
+
+See [docs/DESIGN.md](docs/DESIGN.md) for the full design, what is taken from the reference mod NO Aces High (MIT) and
+what is not, and the implementation plan.
+
+## Build and install
+
+Run `just build` or `just install`. The latter copies `bin/NoPilotPlus.dll` into the game's `BepInEx/plugins/`
+directory (not while the game is running). Restart the game after installation. Set
+`NUCLEAR_OPTION_GAME='/path/to/Nuclear Option'` for a nondefault installation; the default is the Steam
+`debian-installation` library. The plugin targets .NET Standard 2.1 and requires the installed game assemblies to
+build.
+
+Use `just inspect AIPilotCombatModes` to inspect the installed game assembly; see the
+[inspector guide](tools/AssemblyInspector/README.md).
+
+The plugin's settings live in `BepInEx/config/ki.nopilotplus.cfg` (also visible in BepInEx Configuration Manager).
