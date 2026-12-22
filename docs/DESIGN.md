@@ -52,7 +52,10 @@ Behaviour to re-implement (research and coefficients from its `AI-NOTES.md`):
    (approach, merge, fight, extend, re-attack); crank against joust-averse airframes; drag-and-pump against longer-
    ranged bandits; guns-lead attacks, snap shots, riposte shots (hostile nose-on at any moment), over-the-shoulder
    radar shots while extending; post-stall set (Cobra, Kulbit, J-turn, bell, break-turn); bait. Every shot obeys the
-   stock weapon's own release gates; line-of-fire checks keep friendlies out.
+   stock weapon's own release gates; line-of-fire checks keep friendlies out. Against air defences, skilled pilots
+   saturate: more missiles in the air at once (the expected kill count plus what the target's own interceptors can
+   fire during the flight time, capped) than the defence can stop, each pilot adding a shot when the side's tracking
+   count is short of that.
 5. **Going dark / EMCON.** Radars and jammers toggled between ingress and engagement based on whether the side can
    already see the flight (sensor detection, radar locator, radar coverage), not a script.
 6. **Teamwork.** Formation flying that actually holds a slot (velocity feed-forward plus correction, lead's bank,

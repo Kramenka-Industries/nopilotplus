@@ -141,6 +141,43 @@ namespace NoPilotPlus
 
         internal static bool OnGround(Aircraft a) => a != null && (a.radarAlt < 1f || a.speed < 40f);
 
+        // ---- Combat state --------------------------------------------------------------------------
+
+        private static readonly AccessTools.FieldRef<AIPilotCombatModes, Unit> CurrentTargetRef =
+            TryFieldRef<AIPilotCombatModes, Unit>("currentTarget");
+
+        /// <summary>The fixed-wing combat state of an AI aircraft's pilot, or null (taxi, landing, player).</summary>
+        internal static AIPilotCombatModes CombatState(Aircraft a)
+        {
+            if (a == null || a.pilots == null) return null;
+            for (int i = 0; i < a.pilots.Length; i++)
+            {
+                var pilot = a.pilots[i];
+                if (pilot == null || pilot.playerControlled) continue;
+                if (pilot.currentState is AIPilotCombatModes combat) return combat;
+            }
+            return null;
+        }
+
+        /// <summary>The target the stock combat AI is working on, or null.</summary>
+        internal static Unit CombatTarget(AIPilotCombatModes state)
+        {
+            if (state == null || CurrentTargetRef == null) return null;
+            try { return CurrentTargetRef(state); }
+            catch { return null; }
+        }
+
+        /// <summary>The side's tracking entry for a unit (missileAttacks counts every friendly missile aimed at it).</summary>
+        internal static TrackingInfo Tracking(Aircraft a, Unit target)
+        {
+            try
+            {
+                var hq = a != null ? a.NetworkHQ : null;
+                return hq != null && target != null ? hq.GetTrackingData(target.persistentID) : null;
+            }
+            catch { return null; }
+        }
+
         // ---- Optional components --------------------------------------------------------------------
 
         private static bool _relaxedChecked;

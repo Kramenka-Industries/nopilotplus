@@ -110,6 +110,12 @@ shots; no ground impact from a low break or notch.
   governor (`HuntAoACap`).
 - Shots: riposte (any moment a hostile is on the nose), snap shot, over-the-shoulder radar shot while extending,
   gun lead; all through `WeaponManager`; friendly line-of-fire check.
+- Air-defence saturation (`Combat/Salvo.cs`, done early): a skilled pilot whose stock target is an air-defence unit
+  (role `antiAir`/`antiMissile`) adds shots the stock AI deliberately holds back until the side's in-flight missile
+  count (`TrackingInfo.missileAttacks`, shared across the side) reaches the expected kill count plus the target's
+  defending shots during the missile's flight time (capped by `SaturationExtraMax`, scaled by bravery). Only armed
+  air-to-surface/anti-radar missiles that pass the stock release gates (range, alignment, line of sight, speed,
+  accuracy) are fired. Settings: `[Tactics] Saturation`, `SaturationExtraMax`.
 - Retreat on winchester/low fuel (fuel share config), running away from the target area, not to a runway.
 - Skill gates: skilled pilots fly the full set; low skill gets the basics (break, extend, energy sense).
 

@@ -50,6 +50,12 @@ namespace NoPilotPlus
         /// <summary>Highest bravery escalation raises an AI pilot to.</summary>
         internal static ConfigEntry<float> BraveryCap;
 
+        /// <summary>Skilled pilots overload air defences with enough missiles in the air at once.</summary>
+        internal static ConfigEntry<bool> Saturation;
+
+        /// <summary>Most extra missiles beyond the expected kill count aimed at one air-defence target.</summary>
+        internal static ConfigEntry<int> SaturationExtraMax;
+
         internal static void Bind(ConfigFile file)
         {
             Enabled = file.Bind("General", "Enabled", true,
@@ -80,6 +86,10 @@ namespace NoPilotPlus
                 "Bravery gained per minute of mission time.");
             BraveryCap = file.Bind("Escalation", "BraveryCap", 0.8f,
                 "Highest bravery veteran growth raises an AI pilot to.");
+            Saturation = file.Bind("Tactics", "Saturation", true,
+                "Skilled AI pilots attack an air-defence target with enough missiles in the air at once to overload its interceptors, firing the extra shots themselves when other aircraft have not already put them in the air.");
+            SaturationExtraMax = file.Bind("Tactics", "SaturationExtraMax", 3,
+                "Most extra missiles beyond the expected number to kill an air-defence target that skilled pilots put in the air at once (limited by the target's own interceptors and their rate of fire).");
         }
     }
 }
