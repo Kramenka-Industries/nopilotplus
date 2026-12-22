@@ -62,6 +62,7 @@ namespace NoPilotPlus
 
             try
             {
+                if (Retreat.IsRetreating(a)) { state.Target = null; return; }
                 var combat = Api.CombatState(a);
                 var target = Api.CombatTarget(combat);
                 if (target == null || target.disabled || !IsAirDefence(target))

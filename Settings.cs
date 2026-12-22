@@ -71,6 +71,24 @@ namespace NoPilotPlus
         /// <summary>Spend a missile on an incoming missile when the trade is worth it.</summary>
         internal static ConfigEntry<bool> CounterMissiles;
 
+        /// <summary>Air-to-air fighting: hunt state machine, crank/drag, bait.</summary>
+        internal static ConfigEntry<bool> Fight;
+
+        /// <summary>Post-stall manoeuvres (defensive Cobra, offensive Kulbit) for airframes that suit them.</summary>
+        internal static ConfigEntry<bool> PostStall;
+
+        /// <summary>Skill at which post-stall manoeuvres become available.</summary>
+        internal static ConfigEntry<float> PostStallMinSkill;
+
+        /// <summary>Over-the-shoulder radar missile shots while extending or retreating.</summary>
+        internal static ConfigEntry<bool> ParthianShots;
+
+        /// <summary>Winchester or low fuel makes an AI aircraft leave the fight.</summary>
+        internal static ConfigEntry<bool> Retreat;
+
+        /// <summary>Fuel share at which an AI aircraft leaves the fight.</summary>
+        internal static ConfigEntry<float> RetreatFuel;
+
         /// <summary>Skilled pilots overload air defences with enough missiles in the air at once.</summary>
         internal static ConfigEntry<bool> Saturation;
 
@@ -121,6 +139,18 @@ namespace NoPilotPlus
                 "Skilled AI pilots fly low behind terrain that hides them from a distant missile or pursuer.");
             CounterMissiles = file.Bind("Tactics", "CounterMissiles", true,
                 "Skilled AI pilots shoot at an incoming missile with a weapon the game rates anti-missile when the trade is worth the missile.");
+            Fight = file.Bind("Tactics", "Fight", true,
+                "Skilled AI pilots fight air targets with their own flight control: lead pursuit, yo-yos, merge choice, extend and re-engage, crank and drag against a longer-reaching bandit.");
+            PostStall = file.Bind("Tactics", "PostStall", true,
+                "Skilled AI pilots fly post-stall manoeuvres in airframes that suit them (defensive Cobra against a fighter closing on the tail, offensive Kulbit for a shot off the nose). Never for departure-prone jets.");
+            PostStallMinSkill = file.Bind("Tactics", "PostStallMinSkill", 1.05f,
+                "Pilot skill at which post-stall manoeuvres become available (skill grows over a mission with Escalation).");
+            ParthianShots = file.Bind("Tactics", "ParthianShots", true,
+                "Skilled AI pilots fire a radar-guided missile back over the shoulder at a pursuer while extending or retreating.");
+            Retreat = file.Bind("Tactics", "Retreat", true,
+                "An AI aircraft with no air-to-air missiles and no gun (or fuel below RetreatFuel) leaves the fight and runs for home instead of landing, shooting back as it goes.");
+            RetreatFuel = file.Bind("Tactics", "RetreatFuel", 0.15f,
+                "Fuel share at which an AI aircraft leaves the fight.");
             Saturation = file.Bind("Tactics", "Saturation", true,
                 "Skilled AI pilots attack an air-defence target with enough missiles in the air at once to overload its interceptors, firing the extra shots themselves when other aircraft have not already put them in the air.");
             SaturationExtraMax = file.Bind("Tactics", "SaturationExtraMax", 3,

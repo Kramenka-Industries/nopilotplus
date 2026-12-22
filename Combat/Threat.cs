@@ -83,6 +83,108 @@ namespace NoPilotPlus
         /// <summary>The nearest hostile aircraft behind this one pointing at it, as a masking threat (behind, 6 km, 30 deg).</summary>
         internal static Aircraft Pursuer(Aircraft a, float range, float cone) => GunAttacker(a, range, cone);
 
+        /// <summary>Nearest hostile aircraft ahead of the wing line (within <paramref name="maxOffNose"/> deg).</summary>
+        internal static Aircraft NearestHostile(Aircraft a, float maxDist, float maxOffNose, out float dist, out float offNose)
+        {
+            Aircraft best = null;
+            dist = float.MaxValue;
+            offNose = 180f;
+            if (a == null || a.NetworkHQ == null) return null;
+            Vector3 pos = a.transform.position, fwd = a.transform.forward;
+            var all = UnitRegistry.allAircraft;
+            for (int i = 0; i < all.Count; i++)
+            {
+                var h = all[i];
+                if (h == null || h == a || h.disabled || h.NetworkHQ == null || h.NetworkHQ == a.NetworkHQ) continue;
+                Vector3 rel = h.transform.position - pos;
+                float d = rel.magnitude;
+                if (d >= maxDist || d >= dist) continue;
+                float off = Vector3.Angle(fwd, rel);
+                if (off > maxOffNose) continue;
+                best = h; dist = d; offNose = off;
+            }
+            return best;
+        }
+
+        /// <summary>Nearest hostile aircraft behind us (more than 90 deg off the nose) within range.</summary>
+        internal static Aircraft NearestBehind(Aircraft a, float maxDist, out float dist, out float offNose)
+        {
+            Aircraft best = null;
+            dist = float.MaxValue;
+            offNose = 0f;
+            if (a == null || a.NetworkHQ == null) return null;
+            Vector3 pos = a.transform.position, fwd = a.transform.forward;
+            var all = UnitRegistry.allAircraft;
+            for (int i = 0; i < all.Count; i++)
+            {
+                var h = all[i];
+                if (h == null || h == a || h.disabled || h.NetworkHQ == null || h.NetworkHQ == a.NetworkHQ) continue;
+                Vector3 rel = h.transform.position - pos;
+                float d = rel.magnitude;
+                if (d >= maxDist || d >= dist) continue;
+                float off = Vector3.Angle(fwd, rel);
+                if (off < 100f) continue;
+                best = h; dist = d; offNose = off;
+            }
+            return best;
+        }
+
+        /// <summary>A friendly aircraft in the line of fire (within 6 deg of the nose and nearer than the target): hold fire.</summary>
+        internal static bool FriendlyInLine(Aircraft a, Vector3 fwd, float targetDist)
+        {
+            if (a == null || a.NetworkHQ == null) return false;
+            var all = UnitRegistry.allAircraft;
+            Vector3 pos = a.transform.position;
+            for (int i = 0; i < all.Count; i++)
+            {
+                var m = all[i];
+                if (m == null || m == a || m.disabled || m.NetworkHQ != a.NetworkHQ) continue;
+                Vector3 rel = m.transform.position - pos;
+                if (rel.magnitude < targetDist + 200f && Vector3.Angle(fwd, rel) < 6f) return true;
+            }
+            return false;
+        }
+
+        private static readonly Dictionary<WeaponInfo, bool> RadarMissile = new Dictionary<WeaponInfo, bool>();
+
+        /// <summary>
+        /// Radar-guided air-to-air missile (ARH or SARH), from the seeker on the weapon's prefab: the game's own
+        /// target requirements do not say (its ARH missiles carry no minimum radar return).
+        /// </summary>
+        internal static bool IsRadarMissile(WeaponInfo info)
+        {
+            if (info == null || !info.missile || info.weaponPrefab == null) return false;
+            if (RadarMissile.TryGetValue(info, out bool radar)) return radar;
+            try
+            {
+                radar = info.weaponPrefab.GetComponentInChildren<ARHSeeker>(true) != null ||
+                        info.weaponPrefab.GetComponentInChildren<SARHSeeker>(true) != null;
+            }
+            catch { radar = info.targetRequirements.minRadar > 0f; }
+            if (RadarMissile.Count > 128) RadarMissile.Clear();
+            RadarMissile[info] = radar;
+            return radar;
+        }
+
+        internal static bool IsAirToAirMissile(WeaponInfo info) =>
+            info != null && info.missile && !info.bomb && !info.gun && info.effectiveness.antiAir >= 0.5f &&
+            info.effectiveness.antiAir > info.effectiveness.antiSurface;
+
+        /// <summary>Longest radar-guided air-to-air missile range the aircraft carries.</summary>
+        internal static float LongestRadarAam(Aircraft a)
+        {
+            float range = 0f;
+            if (a?.weaponStations == null) return 0f;
+            for (int i = 0; i < a.weaponStations.Count; i++)
+            {
+                var s = a.weaponStations[i];
+                if (s?.WeaponInfo == null || s.Cargo || s.Ammo <= 0) continue;
+                if (IsRadarMissile(s.WeaponInfo) && IsAirToAirMissile(s.WeaponInfo))
+                    range = Mathf.Max(range, s.WeaponInfo.targetRequirements.maxRange);
+            }
+            return range;
+        }
+
         // ---- terrain --------------------------------------------------------------------------------
 
         /// <summary>Ground height (local y) under a point, or NaN over the sea / nothing.</summary>

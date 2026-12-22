@@ -591,6 +591,7 @@ namespace NoPilotPlus
         {
             if (!Api.Skilled(a) || !Settings.GunDefence.Value) { GunThreatSince.Remove(a); return; }
             if (Runs.TryGetValue(a, out var current) && current.Phase < Recover) return;
+            if (Fight.Flying(a)) return;
             if (Threat.Inbound(a, out _, out _, out float impact, out _) && impact < 6f) { GunThreatSince.Remove(a); return; }
             Aircraft attacker = Threat.GunAttacker(a, 2500f, 15f);
             if (attacker == null) { GunThreatSince.Remove(a); return; }
@@ -598,6 +599,11 @@ namespace NoPilotPlus
             float react = Api.Skill(a) >= 1.2f ? 0.3f : 0.6f;
             if (now - since < react) return;
             float dist = Vector3.Distance(attacker.transform.position, a.transform.position);
+            if (Fight.TryBait(a, attacker, dist, now))
+            {
+                GunThreatSince.Remove(a);
+                return;
+            }
             float corner = Api.CornerSpeed(a);
             // Slow and unable to turn with them: dive away and rebuild speed.
             bool extend = a.speed < corner * 0.8f && a.radarAlt > 1500f;
@@ -616,6 +622,7 @@ namespace NoPilotPlus
             if (now < next) return;
             NextMaskCheck[a] = now + 0.5f;
             if (Runs.TryGetValue(a, out var run) && run.Phase < Recover) return;
+            if (Fight.Flying(a)) return;
 
             Unit threat = FindMaskThreat(a);
             Masks.TryGetValue(a, out var st);

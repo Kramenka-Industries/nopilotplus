@@ -51,13 +51,18 @@ namespace NoPilotPlus
             Salvo.Reset();
             Defence.Reset();
             Jamming.Reset();
+            Fight.Reset();
+            Retreat.Reset();
+            Shots.Reset();
         }
 
         private static void FilterInputsPostfix(Aircraft __instance)
         {
             Escalation.Update(__instance);
             Salvo.Tick(__instance);
+            Retreat.Tick(__instance);
             Defence.Tick(__instance);
+            Fight.Tick(__instance);
             Controller.Hook(__instance);
         }
 
