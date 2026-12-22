@@ -153,24 +153,59 @@ Deferred: ridge bait (`Threat.TryFindRidge` ready) belongs with the Phase 3 bait
 Checks: log lines on every defensive manoeuvre and its outcome; no ground impact from a low break or notch; no
 stall from a defensive turn (see the Phase 1 note on defence authority); before/after survival in scripted shots.
 
-## Phase 3 — dueling and shots
+## Phase 3 — dueling and shots (done; vertical trap, pincer and the full post-stall set deferred)
 
-- Energy picture (`EnergyPicture`: energy height, turn ratio, climb ratio; out-turns / out-climbs / outmatched).
-- Hunt state machine: approach, merge (one/two-circle choice), lead pursuit with lead computing, yo-yo, pincer with
-  a group mate, extend/re-attack (profiles with `ExtendAndReengage`), vertical energy trap, disengage.
-- Joust logic: crank for `JoustAverse` profiles, drag-and-pump when the bandit has the longer shot, shoot first.
-- Post-stall set for `PostStallSuits`: Cobra, Kulbit, J-turn/Herbst, bell, break-turn; bail-out hold-off; AoA
-  governor (`HuntAoACap`).
-- Shots: riposte (any moment a hostile is on the nose), snap shot, over-the-shoulder radar shot while extending,
-  gun lead; all through `WeaponManager`; friendly line-of-fire check.
-- Air-defence saturation (`Combat/Salvo.cs`, done early): a skilled pilot whose stock target is an air-defence unit
-  (role `antiAir`/`antiMissile`) adds shots the stock AI deliberately holds back until the side's in-flight missile
-  count (`TrackingInfo.missileAttacks`, shared across the side) reaches the expected kill count plus the target's
-  defending shots during the missile's flight time (capped by `SaturationExtraMax`, scaled by bravery). Only armed
-  air-to-surface/anti-radar missiles that pass the stock release gates (range, alignment, line of sight, speed,
-  accuracy) are fired. Settings: `[Tactics] Saturation`, `SaturationExtraMax`.
-- Retreat on winchester/low fuel (fuel share config), running away from the target area, not to a runway.
-- Skill gates: skilled pilots fly the full set; low skill gets the basics (break, extend, energy sense).
+Files:
+
+- `Combat/Energy.cs` — `EnergyPicture`: energy height (`h + v^2/2g`), sustained-turn ratio, thrust-to-weight ratio;
+  `OutTurns` / `OutTurned` / `OutClimbs` / `Outmatched`.
+- `Combat/Fight.cs` — the air-to-air state machine, driven from the `FilterInputs` postfix through
+  `Controller.ApplyRates` (after `Defence`, which pre-empts the stick while it has a run):
+  - **Hunt**: pursue (lead pursuit with lead computing; lag pursuit when inside 400 m and closing fast; high/low
+    yo-yo inside 2 km; one-circle vs two-circle merge choice from the energy picture and turn radii); pull limited
+    by the profile's `HuntRateScale`, `EnergyFloor` (raised to 0.72 against a jet that out-turns us, lowered to 0.5
+    against one we out-turn) and `HuntAoACap`; throttle 0.5 when closing fast inside 600 m, and cut to hold off when
+    a gunless jet is too close; guns and snap missiles through `Shots.OnTarget`. Ends with an extend phase (run out,
+    `Parthian` over the shoulder, until out past 3 km at 1.15 corner speed, max 10 s) for `ExtendAndReengage`
+    profiles or a jet the target out-turns, then a pump back in (45 deg onto the target, max 12 s), else recovery
+    (wings level, nose slightly down for speed, 0.4 s blend-out).
+  - **Crank / drag / pump** (profiles with `JoustAverse`, 4.5-16 km bandit nose-on): 55 deg off its bearing with a
+    long shot while cranking; drags (tail on, full power, a little lower) when inside `DragRange = min(0.6 x its
+    longest AAM, 10 km)` with its nose still on us; pumps back in once the range opens 2 km, it turns away, or 12 s,
+    then cranks again if still far. Cooldown 20 s.
+  - **Bait** (called from the gun defence when low with a close pursuer and a ridge ahead): run at the ridge, pull
+    up at the distance the available g needs (1.25 margin).
+  - **Cobra** (defensive post-stall, skill >= `PostStallMinSkill`, default 1.05, and a `PostStallSuits` airframe,
+    never departure-prone): a fighter on the tail inside 1.5 km aiming and closing 40 m/s+: idle-bleed to 520 km/h,
+    snap the nose past 95 deg AoA, drop back; pursues the overshooting bandit for 3 s if it is in front.
+  - **Kulbit** (offensive): a stock target 40-90 deg off the nose inside 3 km above 2.5 km with a missile ready;
+    snap onto it and hold for the shot. The stock AI's `EjectionCheck` is held off during Cobra/Kulbit.
+  - Post-stall code runs uncapped by the g limiter (`ApplyRates(..., postStall: true)`); everything else is capped.
+- `Combat/Shots.cs` — shooting outside the stock attack modes, all through `WeaponManager` with the station's own
+  readiness and fire interval and a friendly line-of-fire check (`Threat.FriendlyInLine`):
+  - **Riposte** (every physics step, skill >= AdvancedSkill, not while the hunt is pursuing or retreating): nearest
+    hostile aircraft within 8/12/16 deg of the nose (skill 1.0/1.2+), gun burst at 1.5 km and 3 deg, else one
+    air-to-air missile inside `min(5 km, 0.7 x its range)`; one every 6/4/2.5 s by skill.
+  - **Guns and snap missile on target**: lead-corrected nose within 10 deg and 1.5 km (3 deg inside 1 km), or 6 deg
+    inside 1 km; snap missile inside 3 km and 16 deg, one per 2.5 s.
+  - **Over-the-shoulder** (extending, cranking/dragging, retreating): radar-guided AAM only (seeker prefab
+    `ARHSeeker`/`SARHSeeker`, `Threat.IsRadarMissile`) at a pursuer in the rear hemisphere 1.5 km to half the
+    missile's range, one per 8 s.
+  - While the mod flies the aircraft (`Fight.Flying` or `Retreat.IsRetreating`) the stock `UseMissiles` and
+    `UseFixedGuns` are suppressed so a shot is not taken twice or outside the chosen tactic.
+- `Combat/Retreat.cs` — Winchester (carries air-to-air weapons but no AAM left and no gun or under 10% rounds) or
+  fuel under `RetreatFuel` (0.15): runs away from the nearest hostile at full power, climbing to a safe height,
+  fires over-the-shoulder at a pursuer, and the stock landing-state switch is held off (`Pilot.SwitchState`).
+- Air-defence saturation (`Combat/Salvo.cs`) as noted in Phase 2 and in `docs/DESIGN.md`.
+- Settings (`[Tactics]`): `Fight`, `PostStall`, `PostStallMinSkill`, `ParthianShots`, `Retreat`, `RetreatFuel`,
+  `Saturation`, `SaturationExtraMax`.
+- Log lines: `<pilot>: Hunt / Crank / Bait / Cobra / Kulbit (...)` at the start, merge choice, yo-yo, extend, pump,
+  drag, "hunt done ... fired N missile(s), M round(s)", riposte, snap shot, long shot, over-the-shoulder shot,
+  "leaving the fight (why)", pull-up.
+
+Deferred to later phases: the vertical energy trap (`OutClimbs` zoom), pincer with a group mate (needs Phase 4 group
+data), the yaw-roll bell / J-turn (Herbst) / Kvochur bell and break-turn, and a dedicated jink decoy beyond the gun
+defence. `EnergyPicture.OutClimbs` and `Threat.TryFindRidge` are already in place for them.
 
 Checks: same-airframe duels against stock AI; joust runs (survival rate logged); no ejection mid-manoeuvre; no
 breakups (Phase 1 governor); every manoeuvre logged at start and end with reason.

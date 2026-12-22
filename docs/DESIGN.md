@@ -165,7 +165,7 @@ losses (live test pending).
 Missile-warning reaction using existing events, break/notch/beam/dive-to-clutter, terrain masking and valley running,
 flare/jammer discipline, counter-missile shots, gun defence.
 
-**Phase 3 — dueling and shots.**
+**Phase 3 — dueling and shots (done).**
 Energy picture and style choice, hunt state machine, extend/re-engage, vertical fight, crank/drag-and-pump, snap
 shots, ripostes, over-the-shoulder shots, post-stall set, winchester/fuel retreat.
 
