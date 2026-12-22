@@ -1,0 +1,172 @@
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace NoPilotPlus
+{
+    /// <summary>
+    /// Threat sensing for the defence: incoming missiles (seeker type, launcher, time to impact), hostile aircraft
+    /// pointing at us from behind (for gun defence), and the terrain queries masking and ridge bait need.
+    /// </summary>
+    internal static class Threat
+    {
+        /// <summary>Nearest missile tracking this aircraft: position, distance, closing speed and time to impact.</summary>
+        internal static bool Inbound(Aircraft a, out Missile missile, out float dist, out float impact, out float closing)
+        {
+            missile = null;
+            dist = 0f;
+            impact = 0f;
+            closing = 0f;
+            if (a == null || a.rb == null) return false;
+            try
+            {
+                var mw = a.GetMissileWarningSystem();
+                if (mw == null || !mw.TryGetNearestIncoming(out missile) || missile == null || missile.disabled) return false;
+                Vector3 rel = missile.transform.position - a.transform.position;
+                dist = rel.magnitude;
+                Vector3 mv = missile.rb != null ? missile.rb.linearVelocity : Vector3.zero;
+                closing = -Vector3.Dot(mv - a.rb.linearVelocity, rel / Mathf.Max(dist, 1f));
+                if (closing < 10f) { missile = null; return false; }
+                impact = dist / closing;
+                return true;
+            }
+            catch { missile = null; return false; }
+        }
+
+        /// <summary>Radar-guided (ARH/SARH/ARAD): flares do nothing against it, the notch and jamming do.</summary>
+        internal static bool IsRadarGuided(Missile m)
+        {
+            try
+            {
+                string s = m != null ? m.GetSeekerType() : null;
+                return !string.IsNullOrEmpty(s) && (s.IndexOf("ARH", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                                    s.IndexOf("SARH", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                                    s.IndexOf("radar", System.StringComparison.OrdinalIgnoreCase) >= 0);
+            }
+            catch { return false; }
+        }
+
+        internal static string SeekerType(Missile m)
+        {
+            try { return m != null ? m.GetSeekerType() ?? "" : ""; }
+            catch { return ""; }
+        }
+
+        /// <summary>
+        /// The nearest hostile aircraft behind this one and pointing at it (within <paramref name="cone"/> degrees of
+        /// the attacker's nose), inside <paramref name="range"/>. Sourced from the side's tracking database.
+        /// </summary>
+        internal static Aircraft GunAttacker(Aircraft a, float range, float cone)
+        {
+            if (a == null || a.NetworkHQ == null) return null;
+            Aircraft best = null;
+            float bestDist = range;
+            Vector3 pos = a.transform.position, fwd = a.transform.forward;
+            try
+            {
+                foreach (var pair in a.NetworkHQ.trackingDatabase)
+                {
+                    if (!pair.Value.TryGetUnit(out Unit unit)) continue;
+                    if (!(unit is Aircraft h) || h == a || h.disabled || h.NetworkHQ == a.NetworkHQ) continue;
+                    Vector3 rel = h.transform.position - pos;
+                    float d = rel.magnitude;
+                    if (d >= bestDist) continue;
+                    if (Vector3.Angle(fwd, rel) < 100f) continue;                     // must be behind us
+                    if (Vector3.Angle(h.transform.forward, -rel) > cone) continue;    // and pointing at us
+                    best = h;
+                    bestDist = d;
+                }
+            }
+            catch { /* tracking db changed under us */ }
+            return best;
+        }
+
+        /// <summary>The nearest hostile aircraft behind this one pointing at it, as a masking threat (behind, 6 km, 30 deg).</summary>
+        internal static Aircraft Pursuer(Aircraft a, float range, float cone) => GunAttacker(a, range, cone);
+
+        // ---- terrain --------------------------------------------------------------------------------
+
+        /// <summary>Ground height (local y) under a point, or NaN over the sea / nothing.</summary>
+        internal static float GroundY(Vector3 p)
+        {
+            if (Physics.Linecast(new Vector3(p.x, p.y + 6000f, p.z), new Vector3(p.x, Datum.LocalSeaY - 50f, p.z), out var hit, PhysicsLayers.StaticsMask))
+                return hit.point.y > Datum.LocalSeaY + 1f ? hit.point.y : float.NaN;
+            return float.NaN;
+        }
+
+        /// <summary>True when terrain blocks the line between the two points (the hit well short of the far end).</summary>
+        internal static bool Blocked(Vector3 from, Vector3 to) =>
+            Physics.Linecast(from, to, out var hit, PhysicsLayers.StaticsMask) && (to - hit.point).sqrMagnitude > 150f * 150f;
+
+        internal const float CoverHeight = 60f; // m above the ground to fly at while masking
+
+        /// <summary>
+        /// The nearest low point 2-6 km out, within 100 deg either side of the nose, where the terrain hides an
+        /// aircraft flying 60 m up from the threat. Nearer and straighter ahead scores better.
+        /// </summary>
+        internal static bool TryFindCover(Aircraft a, Vector3 threatPos, out Vector3 point, out float dist)
+        {
+            point = Vector3.zero;
+            dist = 0f;
+            Vector3 pos = a.transform.position;
+            Vector3 flat = a.transform.forward;
+            flat.y = 0f;
+            if (flat.sqrMagnitude < 0.01f) return false;
+            flat.Normalize();
+            float bestScore = float.MaxValue;
+            for (int ang = -100; ang <= 100; ang += 20)
+            {
+                Vector3 dir = Quaternion.AngleAxis(ang, Vector3.up) * flat;
+                for (int i = 0; i < 4; i++)
+                {
+                    float d = i == 0 ? 2000f : i == 1 ? 3000f : i == 2 ? 4500f : 6000f;
+                    Vector3 p = pos + dir * d;
+                    float g = GroundY(p);
+                    if (float.IsNaN(g)) continue;
+                    Vector3 spot = new Vector3(p.x, g + CoverHeight, p.z);
+                    if (!Blocked(threatPos, spot)) continue;
+                    float score = d + Mathf.Abs(ang) * 25f;
+                    if (score < bestScore)
+                    {
+                        bestScore = score;
+                        point = new Vector3(p.x, g, p.z);
+                        dist = d;
+                    }
+                }
+            }
+            return bestScore < float.MaxValue;
+        }
+
+        /// <summary>
+        /// Ridge ahead (1.2-4 km) that tops out 60-600 m above the aircraft inside the next 1.5 km: the distance to
+        /// the face where it first reaches our height, and the crest height (local y).
+        /// </summary>
+        internal static bool TryFindRidge(Aircraft a, out float face, out float crest)
+        {
+            face = 0f;
+            crest = 0f;
+            Vector3 pos = a.transform.position;
+            Vector3 dir = a.rb != null ? a.rb.linearVelocity : a.transform.forward;
+            dir.y = 0f;
+            if (dir.sqrMagnitude < 1f) return false;
+            dir.Normalize();
+            float alt = pos.y;
+            for (float d = 600f; d <= 4000f; d += 100f)
+            {
+                float g = GroundY(pos + dir * d);
+                if (float.IsNaN(g)) return false; // the sea ahead
+                if (g < alt - 20f) continue;
+                if (d < 1200f) return false;      // already too close to set it up
+                face = d;
+                crest = g;
+                for (float e = d; e <= d + 1500f; e += 100f)
+                {
+                    float h = GroundY(pos + dir * e);
+                    if (!float.IsNaN(h)) crest = Mathf.Max(crest, h);
+                }
+                float rise = crest - alt;
+                return rise >= 60f && rise <= 600f;
+            }
+            return false;
+        }
+    }
+}

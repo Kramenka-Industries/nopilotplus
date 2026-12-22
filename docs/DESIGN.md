@@ -160,7 +160,7 @@ governor; ground-rush pull-out; airframe profile estimator + measured-store load
 energy floor for every server AI aircraft. Verification: build; in-game profile/structure log lines and no wing
 losses (live test pending).
 
-**Phase 2 — survival (first playable payoff).**
+**Phase 2 — survival (done).**
 Missile-warning reaction using existing events, break/notch/beam/dive-to-clutter, terrain masking and valley running,
 flare/jammer discipline, counter-missile shots, gun defence.
 

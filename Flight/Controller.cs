@@ -33,7 +33,10 @@ namespace NoPilotPlus
                 if (Settings.StressGovernor.Value && Stress.GroundRush(a, out float need))
                 {
                     if (!PullUpUntil.TryGetValue(a, out float until) || until < now)
+                    {
                         Plugin.Log.LogInfo($"Pull-up {Name(a)}: {a.radarAlt:0} m above the ground or sea, pull-out needs about {need:0} m at {a.speed * 3.6f:0} km/h.");
+                        Defence.Abort(a, "ground rush");
+                    }
                     PullUpUntil[a] = now + 2.5f;
                 }
                 if (!PullUpUntil.TryGetValue(a, out float pullUntil)) return;

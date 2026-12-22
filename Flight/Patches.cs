@@ -49,12 +49,14 @@ namespace NoPilotPlus
             Stress.Reset();
             Escalation.Reset();
             Salvo.Reset();
+            Defence.Reset();
         }
 
         private static void FilterInputsPostfix(Aircraft __instance)
         {
             Escalation.Update(__instance);
             Salvo.Tick(__instance);
+            Defence.Tick(__instance);
             Controller.Hook(__instance);
         }
 

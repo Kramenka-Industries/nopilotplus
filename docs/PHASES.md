@@ -99,18 +99,43 @@ Shop-floor notes:
 The live flight-test survey runner (spawn, park a camera, measure acceleration/turn/roll/slow pitch, write the store)
 stays in Phase 6 tooling: the store format and estimator are fixed now so it can be added without touching flight.
 
-## Phase 2 — survival
+## Phase 2 — survival (done; ridge bait deferred to Phase 3 post-stall)
 
-- Missile warning from the game's events (`MissileWarning.onMissileWarning`, `AICombat_OnRegisterMissile`), threat
-  lifetime and nearest inbound; launch warning for radar missiles.
-- Break (IR/radar), notch/beam (AoA-limited, corner-speed aware, dive to clutter), low variants; roll-rate and
-  skill-scaled reaction delay; flare/jammer timing; terrain masking/valley running; ridge bait; gun defence.
-- Counter-missile shots (anti-missile rating ≥ 0.2, threat/cost scoring, last-missile rule, skill gate).
-- All defensive manoeuvres run through `Controller.ApplyRates` in the `FilterInputs` hook, highest priority after
-  deconfliction; hand back to stock AI on abort/failure.
+Files:
 
-Checks: log lines on every defensive manoeuvre and its outcome; before/after survival rate in scripted missile
-shots; no ground impact from a low break or notch.
+- `Combat/Threat.cs` — sensing and terrain queries: nearest inbound missile (seeker type, launcher, closing, time to
+  impact) from `MissileWarning.TryGetNearestIncoming`; the nearest hostile aircraft behind with a gun solution
+  (from the side's `trackingDatabase`, behind us, pointing within a cone); `GroundY`, `Blocked`, `TryFindCover`
+  (2–6 km, ±100°, terrain hides a 60 m hop), `TryFindRidge` (for the Phase 3 bait).
+- `Combat/Defence.cs` — the defence state machine, driven every physics step from the `FilterInputs` postfix through
+  `Controller.ApplyRates` (full stick authority, so safe-g and AoA/energy limits are the controller's):
+  - **Notch** (skilled, radar-guided missile 2.2–10 s out, above 600 m): beam the missile (a SARH on its launcher's
+    line), dive into ground clutter toward ~250 m, pull under the FBW AoA limit eased below corner speed, jam
+    pods on the missile; hands over to the break under 2 s.
+  - **Break** (any skilled pilot, within `2.2 + profile.BreakEarly - reactionLate` s and 0.4 s out): roll the lift
+    vector onto the missile's beam and pull; low on energy (below 450 km/h, above 1.5 km) breaks down through the
+    beam for speed; below 1 km never breaks toward the ground; 2.2 s or 15° past the beam then wings level.
+  - **Jink** (gun defence, skilled): attacker behind inside 2.5 km pointing within 15°, after 0.3–0.6 s reaction:
+    hard reversals every 0.8–1.5 s; when too slow (under 0.8 corner) a diving extension instead.
+  - **Terrain masking** (skilled, no closer threat): threat = missile > 3 s out or pursuer behind inside 6 km
+    pointing within 30°; searches cover every 2 s; steered by overriding the AI's evade destination through the
+    `RunEvadeMode` postfix with terrain following at 60 m. Ends on threat gone, 25 s, or no cover.
+  - **Countermeasures**: flares every 0.35 s against an IR missile inside 5 s; jamming pods fired on an incoming
+    radar missile. (Self-protection `RadarJammer` is left to the stock countermeasure trigger.)
+  - **Counter-missile shots** (`Api.Skilled`, `[Tactics] CounterMissiles`): anti-missile rating ≥ 0.2, missile 35°
+    from the nose and 3–12 s out, threat/cost scoring (reference formula; 0.7 threat floor below skill 1.2, the
+    last missile only at ≥ 0.85), per-missile engaged set, one every 2 s.
+  - Skill gates: low-skill pilots leave missile defence to the stock AI; the reaction delay shrinks with skill.
+  - Ground-rush pull-up (Controller) always wins: it aborts the run to recovery.
+- Settings (`[Tactics]`): `Defence`, `Notch`, `GunDefence`, `TerrainMasking`, `CounterMissiles` (all on).
+- Log lines: `<pilot>: Notch / Break / Jink (...)` at the start with reason, `break done after …`, `notch worked /
+  handing to the break / timed out`, `jink done …`, `terrain masking from …`, `terrain masking ended … (why)`,
+  `counter-missile shot …`.
+
+Deferred: ridge bait (`Threat.TryFindRidge` ready) belongs with the Phase 3 bait/post-stall work.
+
+Checks: log lines on every defensive manoeuvre and its outcome; no ground impact from a low break or notch; no
+stall from a defensive turn (see the Phase 1 note on defence authority); before/after survival in scripted shots.
 
 ## Phase 3 — dueling and shots
 

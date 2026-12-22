@@ -50,6 +50,21 @@ namespace NoPilotPlus
         /// <summary>Highest bravery escalation raises an AI pilot to.</summary>
         internal static ConfigEntry<float> BraveryCap;
 
+        /// <summary>Missile and gun defence for skilled AI pilots (notch, break, jink, masking, countermeasures, counter-missile shots).</summary>
+        internal static ConfigEntry<bool> Defence;
+
+        /// <summary>Beam an incoming radar missile and dive into clutter before the last-second break.</summary>
+        internal static ConfigEntry<bool> Notch;
+
+        /// <summary>Break and extend when a fighter behind has a gun solution.</summary>
+        internal static ConfigEntry<bool> GunDefence;
+
+        /// <summary>Hide behind terrain when a threat is far enough away not to break for.</summary>
+        internal static ConfigEntry<bool> TerrainMasking;
+
+        /// <summary>Spend a missile on an incoming missile when the trade is worth it.</summary>
+        internal static ConfigEntry<bool> CounterMissiles;
+
         /// <summary>Skilled pilots overload air defences with enough missiles in the air at once.</summary>
         internal static ConfigEntry<bool> Saturation;
 
@@ -86,6 +101,16 @@ namespace NoPilotPlus
                 "Bravery gained per minute of mission time.");
             BraveryCap = file.Bind("Escalation", "BraveryCap", 0.8f,
                 "Highest bravery veteran growth raises an AI pilot to.");
+            Defence = file.Bind("Tactics", "Defence", true,
+                "Skilled AI pilots defend against missiles and gun attacks with their own flight control: notch, break, jink, terrain masking, flares and jamming pods.");
+            Notch = file.Bind("Tactics", "Notch", true,
+                "Skilled AI pilots beam an incoming radar missile and dive into ground clutter while it is still well out, before the final break.");
+            GunDefence = file.Bind("Tactics", "GunDefence", true,
+                "Skilled AI pilots break across the line of fire of a fighter that has a gun solution on their tail (and extend away when too slow to turn).");
+            TerrainMasking = file.Bind("Tactics", "TerrainMasking", true,
+                "Skilled AI pilots fly low behind terrain that hides them from a distant missile or pursuer.");
+            CounterMissiles = file.Bind("Tactics", "CounterMissiles", true,
+                "Skilled AI pilots shoot at an incoming missile with a weapon the game rates anti-missile when the trade is worth the missile.");
             Saturation = file.Bind("Tactics", "Saturation", true,
                 "Skilled AI pilots attack an air-defence target with enough missiles in the air at once to overload its interceptors, firing the extra shots themselves when other aircraft have not already put them in the air.");
             SaturationExtraMax = file.Bind("Tactics", "SaturationExtraMax", 3,

@@ -30,6 +30,7 @@ namespace NoPilotPlus
 
             harmony = new Harmony(Guid);
             FlightPatches.Apply(harmony);
+            Defence.Apply(harmony);
             if (Failed.Count > 0)
                 Log.LogWarning($"{Name}: {Failed.Count} feature(s) could not be patched and are off: {string.Join(", ", Failed)}.");
             Log.LogInfo($"{Name} {Version} loaded.");

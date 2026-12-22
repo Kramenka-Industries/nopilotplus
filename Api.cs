@@ -149,6 +149,35 @@ namespace NoPilotPlus
             TryFieldRef<AIPilotCombatModes, bool>("aimVelocity");
         private static readonly AccessTools.FieldRef<AIPilotCombatModes, List<Missile>> MissileAlertsRef =
             TryFieldRef<AIPilotCombatModes, List<Missile>>("missileAlerts");
+        private static readonly AccessTools.FieldRef<PilotBaseState, GlobalPosition> DestinationRef =
+            TryFieldRef<PilotBaseState, GlobalPosition>("destination");
+        private static readonly AccessTools.FieldRef<PilotBaseState, Aircraft> StateAircraftRef =
+            TryFieldRef<PilotBaseState, Aircraft>("aircraft");
+        private static readonly AccessTools.FieldRef<AIPilotCombatModes, bool> FollowTerrainRef =
+            TryFieldRef<AIPilotCombatModes, bool>("followTerrain");
+        private static readonly AccessTools.FieldRef<AIPilotCombatModes, float> TargetHeightRef =
+            TryFieldRef<AIPilotCombatModes, float>("targetHeight");
+
+        /// <summary>The aircraft of a pilot state (taxi, combat, landing).</summary>
+        internal static Aircraft AircraftOf(PilotBaseState state)
+        {
+            if (state == null || StateAircraftRef == null) return null;
+            try { return StateAircraftRef(state); }
+            catch { return null; }
+        }
+
+        /// <summary>Steering override for the AI's combat state: fly to <paramref name="destination"/> with terrain following at <paramref name="height"/>.</summary>
+        internal static void SteerTo(AIPilotCombatModes state, GlobalPosition destination, float height)
+        {
+            if (state == null) return;
+            try
+            {
+                if (DestinationRef != null) DestinationRef(state) = destination;
+                if (FollowTerrainRef != null) FollowTerrainRef(state) = true;
+                if (TargetHeightRef != null) TargetHeightRef(state) = height;
+            }
+            catch { /* steering only */ }
+        }
 
         /// <summary>The fixed-wing combat state of an AI aircraft's pilot, or null (taxi, landing, player).</summary>
         internal static AIPilotCombatModes CombatState(Aircraft a)
