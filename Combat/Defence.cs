@@ -47,6 +47,7 @@ namespace NoPilotPlus
             public Unit Threat;
             public Vector3 Point;
             public float Since, NextSearch, Until;
+            public bool IrThreat;
         }
 
         private const int Recover = 90;
@@ -151,6 +152,12 @@ namespace NoPilotPlus
                     }
                 }
                 MaskTick(a, now);
+                if (Masks.TryGetValue(a, out var mask) && mask.IrThreat && Settings.HeatManagement.Value)
+                {
+                    // Running in on an infrared missile: low power keeps the engine cool while the terrain hides us.
+                    var inputs = a.GetInputs();
+                    if (inputs != null) inputs.throttle = Mathf.Min(inputs.throttle, 0.3f);
+                }
                 RunSupport(a, now);
             }
             catch (Exception ex)
@@ -245,6 +252,7 @@ namespace NoPilotPlus
             float aoa = Api.AoA(a);
             float corner = Api.CornerSpeed(a);
             float pullLimit = (a.gForce > Settings.MaxPullG.Value || Stress.StressOf(a) > 0.75f) ? 0.25f : 1f;
+            var profile = Settings.AirframeProfiles.Value ? Profiles.For(a) : null;
 
             // Low down only level defences; a ground-rush pull-up takes over above this anyway.
             if (run.Phase < Recover && a.radarAlt < AbortAltitude && !(run.Kind == Kind.Notch && a.radarAlt > 170f))
@@ -286,8 +294,7 @@ namespace NoPilotPlus
                     roll = fwd * Vector3.Dot(roll, fwd);
                     float offBeam = Vector3.Angle(fwd, want);
                     bool aligned = wantUp.sqrMagnitude < 1e-3f || Vector3.Angle(up, wantUp) < 40f;
-                    var p = Settings.AirframeProfiles.Value ? Profiles.For(a) : null;
-                    float cap = p?.AlphaLimit ?? 20f;
+                    float cap = profile?.AlphaLimit ?? 20f;
                     float pull = Mathf.Min(offBeam * Mathf.Deg2Rad * 2f, 1.2f) * pullLimit;
                     pull *= Mathf.Clamp01((cap - aoa) / 4f);
                     pull *= Mathf.Lerp(0.3f, 1f, Mathf.InverseLerp(corner * 0.8f, corner * 0.95f, speed));
@@ -335,7 +342,15 @@ namespace NoPilotPlus
                     Vector3 roll = Api.Turn(up, wantUp.normalized, 4f, 4f);
                     roll = fwd * Vector3.Dot(roll, fwd);
                     bool aligned = Vector3.Angle(up, wantUp) < 35f;
-                    omega = roll + (aligned ? tr.right * (-2.6f * pullLimit) : Vector3.zero);
+                    // AoA governor and energy floor: the pull eases off past the airframe's AoA limit and below
+                    // corner speed, so a break at low speed turns the jet into a stall instead of a missile defeat.
+                    float pullB = PullGovernor(a, aoa, speed, corner, profile, 2.6f * pullLimit);
+                    omega = roll + (aligned ? tr.right * -pullB : Vector3.zero);
+                    // Heat management: an infrared seeker sees engine thrust (TurbineEngine/JetNozzle IR intensity
+                    // scales with power), so throttle back to idle against an IR missile: the engine cools and the
+                    // flares outshine the jet. Keep power on against a radar missile and when very slow.
+                    bool ir = run.Missile != null && !Threat.IsRadarGuided(run.Missile);
+                    if (ir && Settings.HeatManagement.Value) throttle = speed < corner * 0.65f ? 0.7f : 0f;
                     if (t > 2.2f || (aligned && Vector3.Angle(fwd, beam) < 15f && t > 0.8f))
                     {
                         Plugin.Log.LogInfo($"{Name(a)}: break done after {t:0.0} s, {speed * 3.6f:0} km/h, {a.radarAlt:0} m.");
@@ -393,7 +408,8 @@ namespace NoPilotPlus
                     Vector3 rollJ = wantUpJ.sqrMagnitude > 1e-3f ? Api.Turn(up, wantUpJ.normalized, 5f, 5f) : Vector3.zero;
                     rollJ = fwd * Vector3.Dot(rollJ, fwd);
                     bool alignedJ = wantUpJ.sqrMagnitude < 1e-3f || Vector3.Angle(up, wantUpJ) < 40f;
-                    omega = rollJ + (alignedJ ? tr.right * (-2.4f * pullLimit) : Vector3.zero);
+                    float pullJ = PullGovernor(a, aoa, speed, corner, profile, 2.4f * pullLimit);
+                    omega = rollJ + (alignedJ ? tr.right * -pullJ : Vector3.zero);
                     throttle = 1f;
                     if (t > 3f && run.Phase == 0)
                     {
@@ -409,6 +425,19 @@ namespace NoPilotPlus
                     break;
             }
             Controller.ApplyRates(a, omega, throttle, 1f);
+        }
+
+        /// <summary>
+        /// Scales a requested nose-up pitch rate (rad/s): fades out past the airframe's AoA limit (the wing only
+        /// mushes past it, and a departure-prone jet departs), and scales down below corner speed so a defensive turn
+        /// keeps enough energy to finish. Vectoring jets are allowed more AoA.
+        /// </summary>
+        private static float PullGovernor(Aircraft a, float aoa, float speed, float corner, AirframeProfile profile, float requested)
+        {
+            float cap = profile != null ? Profiles.HuntAoACap(profile, false) : 24f;
+            float aoaFactor = Mathf.Clamp01((cap - aoa) / 6f);
+            float energyFactor = Mathf.Lerp(0.35f, 1f, Mathf.InverseLerp(corner * 0.7f, corner * 0.95f, speed));
+            return requested * aoaFactor * energyFactor;
         }
 
         // ---- flares, jamming pods, counter-missile shots ---------------------------------------------
@@ -619,6 +648,7 @@ namespace NoPilotPlus
             st.Threat = threat;
             st.Point = point;
             st.NextSearch = now + 2f;
+            st.IrThreat = threat is Missile mm && !Threat.IsRadarGuided(mm);
         }
 
         private static void EndMask(Aircraft a, Mask st, string why)

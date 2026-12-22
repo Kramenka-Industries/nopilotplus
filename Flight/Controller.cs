@@ -84,7 +84,7 @@ namespace NoPilotPlus
         /// fly-by-wire signs (pitch and yaw = -K (rate - target), roll = +K (rate - target)), blended over what the AI
         /// asked for by <paramref name="k"/> (1 = all ours). Also used by the flight-test survey.
         /// </summary>
-        internal static void ApplyRates(Aircraft a, Vector3 omega, float throttle, float k = 1f, bool emergency = false)
+        internal static void ApplyRates(Aircraft a, Vector3 omega, float throttle, float k = 1f, bool emergency = false, bool postStall = false)
         {
             if (a == null || a.rb == null) return;
             var inputs = a.GetInputs();
@@ -95,12 +95,13 @@ namespace NoPilotPlus
             target = new Vector3(Mathf.Clamp(target.x, -3f, 3f), Mathf.Clamp(target.y, -2f, 2f), Mathf.Clamp(target.z, -5f, 5f));
 
             float fast = a.rb.linearVelocity.magnitude;
-            // Predictive g cap: while the wing is flying, pitch rate times speed is the load, so cap the commanded
-            // rate at the one that makes a safe g now, before a joint is overloaded (a governor alone reacts too
-            // late at high speed: 3 rad/s at 250 m/s asks for 75 g). High alpha moments at low speed are left to
-            // the manoeuvre's own AoA gate; fast, any AoA is a big load.
-            float aoa = Mathf.Abs(Api.AoA(a));
-            if (aoa < 25f || fast > 170f)
+            // Predictive g cap: pitch rate times speed is the load, so cap the commanded rate at the one that makes a
+            // safe g now, before a joint is overloaded (a governor alone reacts too late at high speed: 3 rad/s at
+            // 250 m/s asks for 75 g). Applied in every manoeuvre except an explicit post-stall one: gating the cap on
+            // "AoA under 25 deg or fast" left a slow jet past 25 deg AoA with no cap at all, which is how a break at
+            // low speed pulled to a stall. Slow jets cannot pull 9 g either: the AoA governor of each manoeuvre and
+            // the airframe's own lift bound the real turn, and the cap keeps the request sane meanwhile.
+            if (!postStall)
             {
                 float allowed = emergency ? Stress.RushG(a) : Stress.SafeG(a, Settings.AirframeProfiles.Value ? Profiles.For(a) : null);
                 float maxRate = allowed * 9.81f / Mathf.Max(fast, 40f);

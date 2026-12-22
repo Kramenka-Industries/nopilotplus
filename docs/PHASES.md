@@ -86,6 +86,16 @@ dive; helicopter and player aircraft untouched.
 
 Shop-floor notes:
 
+- **The g cap is not optional in a defensive turn.** Removing the AoA-based escape hatch from `ApplyRates` (a cap
+  gated on "AoA under 25 deg or fast" left a slow jet past 25 deg AoA uncapped) and adding the `PullGovernor`
+  (pull fades past the AoA limit and below corner speed) to break and jink is what stops a break from stalling the
+  jet. Only an explicit post-stall manoeuvre passes `postStall: true`.
+- **Heat management against infrared missiles.** `IRSeeker` compares the accumulated flare dazzle with
+  `IRTarget.intensity * (1 + aspect) / (range + background)`; `IRSource.intensity` is set by `TurbineEngine` /
+  `JetNozzle` from current power/thrust (i.e. throttle). Throttling back to idle lowers the target's IR intensity,
+  so flares outshine it and decoy the missile; the stock `EvadeModeIR` does the same (`throttle = 0`). The defence
+  therefore idles the engine in a break against an IR missile (unless very slow), and masking on an IR threat runs
+  at low power. Config: `[Tactics] HeatManagement`.
 - **Never raise authority or the g limit while the stock AI is defending.** The stock radar evade (`EvadeModeRadar`)
   steers by velocity at `aimEffort = 1` with a waypoint 1000 m ahead on the beam: the autopilot's own protection is
   `num3 = min(speed / corner, 1)`, which shrinks `bankAllowed` to `Lerp(30, 180, num3^2)` and the terrain waypoint
@@ -121,7 +131,8 @@ Files:
     pointing within 30°; searches cover every 2 s; steered by overriding the AI's evade destination through the
     `RunEvadeMode` postfix with terrain following at 60 m. Ends on threat gone, 25 s, or no cover.
   - **Countermeasures**: flares every 0.35 s against an IR missile inside 5 s; jamming pods fired on an incoming
-    radar missile. (Self-protection `RadarJammer` is left to the stock countermeasure trigger.)
+    radar missile. (Self-protection `RadarJammer` is left to the stock countermeasure trigger.) Against an IR
+    missile the break also throttles back to idle (engine heat is the IR signature; config `HeatManagement`).
   - **Counter-missile shots** (`Api.Skilled`, `[Tactics] CounterMissiles`): anti-missile rating ≥ 0.2, missile 35°
     from the nose and 3–12 s out, threat/cost scoring (reference formula; 0.7 threat floor below skill 1.2, the
     last missile only at ≥ 0.85), per-missile engaged set, one every 2 s.

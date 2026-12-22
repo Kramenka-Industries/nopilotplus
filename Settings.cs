@@ -56,6 +56,9 @@ namespace NoPilotPlus
         /// <summary>Beam an incoming radar missile and dive into clutter before the last-second break.</summary>
         internal static ConfigEntry<bool> Notch;
 
+        /// <summary>Throttle back (idle) against an infrared missile so the engine cools and flares decoy it.</summary>
+        internal static ConfigEntry<bool> HeatManagement;
+
         /// <summary>Break and extend when a fighter behind has a gun solution.</summary>
         internal static ConfigEntry<bool> GunDefence;
 
@@ -105,6 +108,8 @@ namespace NoPilotPlus
                 "Skilled AI pilots defend against missiles and gun attacks with their own flight control: notch, break, jink, terrain masking, flares and jamming pods.");
             Notch = file.Bind("Tactics", "Notch", true,
                 "Skilled AI pilots beam an incoming radar missile and dive into ground clutter while it is still well out, before the final break.");
+            HeatManagement = file.Bind("Tactics", "HeatManagement", true,
+                "Skilled AI pilots throttle back to idle against an infrared missile (engine heat drives the IR signature, and flares decoy a cooler jet more easily).");
             GunDefence = file.Bind("Tactics", "GunDefence", true,
                 "Skilled AI pilots break across the line of fire of a fighter that has a gun solution on their tail (and extend away when too slow to turn).");
             TerrainMasking = file.Bind("Tactics", "TerrainMasking", true,
