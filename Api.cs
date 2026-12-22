@@ -145,6 +145,10 @@ namespace NoPilotPlus
 
         private static readonly AccessTools.FieldRef<AIPilotCombatModes, Unit> CurrentTargetRef =
             TryFieldRef<AIPilotCombatModes, Unit>("currentTarget");
+        private static readonly AccessTools.FieldRef<AIPilotCombatModes, bool> AimVelocityRef =
+            TryFieldRef<AIPilotCombatModes, bool>("aimVelocity");
+        private static readonly AccessTools.FieldRef<AIPilotCombatModes, List<Missile>> MissileAlertsRef =
+            TryFieldRef<AIPilotCombatModes, List<Missile>>("missileAlerts");
 
         /// <summary>The fixed-wing combat state of an AI aircraft's pilot, or null (taxi, landing, player).</summary>
         internal static AIPilotCombatModes CombatState(Aircraft a)
@@ -165,6 +169,40 @@ namespace NoPilotPlus
             if (state == null || CurrentTargetRef == null) return null;
             try { return CurrentTargetRef(state); }
             catch { return null; }
+        }
+
+        /// <summary>
+        /// True while the stock AI is steering by its velocity vector instead of toward a destination: a radar-missile
+        /// evade, a break-off or a retreat to standoff. These turns use the autopilot's full-authority path and the
+        /// stock limits are tuned for them: never make them harder.
+        /// </summary>
+        internal static bool VelocityAiming(AIPilotCombatModes state)
+        {
+            try { return state != null && AimVelocityRef != null && AimVelocityRef(state); }
+            catch { return false; }
+        }
+
+        /// <summary>True while one or more missiles are tracking this aircraft (the stock evade is active or about to be).</summary>
+        internal static bool UnderMissileAttack(AIPilotCombatModes state)
+        {
+            try
+            {
+                var alerts = state != null && MissileAlertsRef != null ? MissileAlertsRef(state) : null;
+                return alerts != null && alerts.Count > 0;
+            }
+            catch { return false; }
+        }
+
+        /// <summary>
+        /// True while the AI is in a missile defence of any kind: a missile is tracking it, or it is in a
+        /// velocity-steered defensive turn. The stock autopilot pulls at full effort and full authority in these
+        /// turns, so the mod must not raise its g limit or its steering authority there: doing so turns too hard,
+        /// bleeds all the speed and stalls the jet (it has no energy management once the evade is under way).
+        /// </summary>
+        internal static bool Defending(Aircraft a)
+        {
+            var state = CombatState(a);
+            return UnderMissileAttack(state) || VelocityAiming(state);
         }
 
         /// <summary>The side's tracking entry for a unit (missileAttacks counts every friendly missile aimed at it).</summary>

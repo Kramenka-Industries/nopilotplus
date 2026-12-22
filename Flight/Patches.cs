@@ -82,7 +82,16 @@ namespace NoPilotPlus
                 {
                     float safe = Stress.SafeG(aircraft, profile);
                     g = Mathf.Min(g, Mathf.Max(3f, safe));
-                    if (Settings.Limiter.Value && Api.Skilled(aircraft) && aircraft.radarAlt >= Settings.LowAltitudeFloor.Value)
+                    // Lift the g limit only in an ordinary turn with energy in hand. Never during a missile defence:
+                    // the stock evade already pulls at full effort, and a higher limit there bleeds the jet to a stall.
+                    // Never below corner speed either: the stock fly-by-wire clamps its pitch target below corner and
+                    // its AoA limiter is the only protection there, so a higher limit only adds pitch rate it will not
+                    // meet with lift (this is what stalled jets in slow turning fights).
+                    bool lifted = Settings.Limiter.Value && Api.Skilled(aircraft)
+                                  && !Api.Defending(aircraft)
+                                  && aircraft.radarAlt >= Settings.LowAltitudeFloor.Value
+                                  && aircraft.speed >= Api.CornerSpeed(aircraft);
+                    if (lifted)
                     {
                         float stockLimit = profile != null && profile.GLimit > 1f ? profile.GLimit : stock;
                         float wanted = Mathf.Min(Settings.MaxPullG.Value, Mathf.Max(stock, stockLimit * 1.25f));
@@ -120,6 +129,10 @@ namespace NoPilotPlus
                 if (!Api.IsAi(aircraft) || !Api.IsFixedWing(aircraft) || !Api.IsCombatAi(aircraft)) return;
                 if (aircraft.radarAlt < Settings.LowAltitudeFloor.Value) return;
                 if (!Api.Skilled(aircraft)) return;
+                // A missile defence (or a break-off/retreat) is steered at full authority on purpose by the stock AI
+                // with effort 1: raising effort past 1 there removes its speed-scaled bank limit and turns the evade
+                // into a max-rate turn that bleeds the jet to a stall.
+                if (Api.Defending(aircraft)) return;
                 float corner = Api.CornerSpeed(aircraft);
                 float floor = Settings.AirframeProfiles.Value ? (Profiles.For(aircraft)?.EnergyFloor ?? 0.55f) : 0.55f;
                 if (aircraft.speed >= corner * floor) effort = Mathf.Max(effort, 1.01f);

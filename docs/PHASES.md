@@ -84,6 +84,18 @@ Checks: `just build`; in a free-flight or quick mission with AI jets, log shows 
 structure line on the first fast pull; no wing losses in a multi-minute furball; ground-rush pull-ups on a low
 dive; helicopter and player aircraft untouched.
 
+Shop-floor notes:
+
+- **Never raise authority or the g limit while the stock AI is defending.** The stock radar evade (`EvadeModeRadar`)
+  steers by velocity at `aimEffort = 1` with a waypoint 1000 m ahead on the beam: the autopilot's own protection is
+  `num3 = min(speed / corner, 1)`, which shrinks `bankAllowed` to `Lerp(30, 180, num3^2)` and the terrain waypoint
+  turn as speed falls. Pushing `effort` past 1 sets `num3 = 1` (full authority at any speed) and a raised g limit
+  multiplies the fly-by-wire pitch target, so the jet holds max-rate pull with full bank, bleeds to below corner and
+  stalls (the stock autopilot has no energy management once the evade is under way). `Api.Defending(a)` (missile
+  alerts present or `aimVelocity` steering: evade, break-off, retreat to standoff) keeps the stock g limit and the
+  stock effort. The limiter lift is also gated on `speed >= corner speed`, where the g limit - not the fly-by-wire's
+  below-corner pitch clamp - is what limits the turn.
+
 The live flight-test survey runner (spawn, park a camera, measure acceleration/turn/roll/slow pitch, write the store)
 stays in Phase 6 tooling: the store format and estimator are fixed now so it can be added without touching flight.
 
