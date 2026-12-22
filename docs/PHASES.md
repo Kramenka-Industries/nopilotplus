@@ -131,7 +131,12 @@ Files:
     pointing within 30°; searches cover every 2 s; steered by overriding the AI's evade destination through the
     `RunEvadeMode` postfix with terrain following at 60 m. Ends on threat gone, 25 s, or no cover.
   - **Countermeasures**: flares every 0.35 s against an IR missile inside 5 s; jamming pods fired on an incoming
-    radar missile. (Self-protection `RadarJammer` is left to the stock countermeasure trigger.) Against an IR
+    radar missile. (Self-protection `RadarJammer` is left to the stock countermeasure trigger.)
+    **Home-on-jam awareness** (`Combat/Jamming.cs`, hook on `JammingPod.Fire`): a radar missile whose seeker has
+    `homeOnJam` set (`ARHSeeker.homeOnJam`, e.g. AAM-36 Scimitar) turns on the jammer once the pod's energy passes
+    its tolerance, so jamming it (or an aircraft carrying such missiles) is a mistake. The chance of making that
+    mistake is `clamp(0.40 - 0.60 x (skill - 1.0), 0, 1)`: 40% at skill 1.0, 10% at 1.5, none at 2.0. Rolled once per
+    pilot and target and held 20 s. Config: `[Tactics] HomeOnJamAwareness`. Against an IR
     missile the break also throttles back to idle (engine heat is the IR signature; config `HeatManagement`).
   - **Counter-missile shots** (`Api.Skilled`, `[Tactics] CounterMissiles`): anti-missile rating ≥ 0.2, missile 35°
     from the nose and 3–12 s out, threat/cost scoring (reference formula; 0.7 threat floor below skill 1.2, the

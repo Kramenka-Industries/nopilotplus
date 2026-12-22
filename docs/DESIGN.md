@@ -45,8 +45,9 @@ Behaviour to re-implement (research and coefficients from its `AI-NOTES.md`):
    height. No ace (or stock AI) tears its own wings off, in either physics mode.
 3. **Survival.** Missile defence as a real set: break (IR and radar variants, with low-altitude variants), notch/beam
    against radar seekers with AoA-limited pull and speed management, dive to clutter, terrain masking and valley
-   running, ridge bait, jammer discipline, flare discipline, gun defence against a trailing attacker, and
-   counter-missile shots (only weapons the game rates anti-missile, scored threat vs cost).
+   running, ridge bait, jammer discipline (including avoiding home-on-jam seekers), flare discipline, gun defence
+   against a trailing attacker, and counter-missile shots (only weapons the game rates anti-missile, scored threat
+   vs cost).
 4. **Dueling.** Energy picture (energy height, sustained turn ratio, thrust-to-weight ratio) driving the choice:
    commit to the turning fight, extend and re-engage, take it vertical (energy trap), or disengage; hunt state machine
    (approach, merge, fight, extend, re-attack); crank against joust-averse airframes; drag-and-pump against longer-

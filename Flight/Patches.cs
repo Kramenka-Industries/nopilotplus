@@ -50,6 +50,7 @@ namespace NoPilotPlus
             Escalation.Reset();
             Salvo.Reset();
             Defence.Reset();
+            Jamming.Reset();
         }
 
         private static void FilterInputsPostfix(Aircraft __instance)

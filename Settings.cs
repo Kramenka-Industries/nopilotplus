@@ -59,6 +59,9 @@ namespace NoPilotPlus
         /// <summary>Throttle back (idle) against an infrared missile so the engine cools and flares decoy it.</summary>
         internal static ConfigEntry<bool> HeatManagement;
 
+        /// <summary>Skilled pilots avoid jamming radar missiles (or aircraft carrying them) that home on jamming.</summary>
+        internal static ConfigEntry<bool> HomeOnJamAwareness;
+
         /// <summary>Break and extend when a fighter behind has a gun solution.</summary>
         internal static ConfigEntry<bool> GunDefence;
 
@@ -110,6 +113,8 @@ namespace NoPilotPlus
                 "Skilled AI pilots beam an incoming radar missile and dive into ground clutter while it is still well out, before the final break.");
             HeatManagement = file.Bind("Tactics", "HeatManagement", true,
                 "Skilled AI pilots throttle back to idle against an infrared missile (engine heat drives the IR signature, and flares decoy a cooler jet more easily).");
+            HomeOnJamAwareness = file.Bind("Tactics", "HomeOnJamAwareness", true,
+                "AI pilots avoid jamming a radar missile whose seeker homes on jamming (e.g. AAM-36 Scimitar), or an aircraft carrying such missiles. The chance of making that mistake falls with pilot skill (40% at skill 1.0, 10% at 1.5).");
             GunDefence = file.Bind("Tactics", "GunDefence", true,
                 "Skilled AI pilots break across the line of fire of a fighter that has a gun solution on their tail (and extend away when too slow to turn).");
             TerrainMasking = file.Bind("Tactics", "TerrainMasking", true,
