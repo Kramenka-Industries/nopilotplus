@@ -89,6 +89,21 @@ namespace NoPilotPlus
         /// <summary>Fuel share at which an AI aircraft leaves the fight.</summary>
         internal static ConfigEntry<float> RetreatFuel;
 
+        /// <summary>Flights hold formation on the way in and break apart into the fight.</summary>
+        internal static ConfigEntry<bool> Formation;
+
+        /// <summary>Slot spacing (m) when the mission editor's formation spacing is not usable.</summary>
+        internal static ConfigEntry<float> FormationSpacing;
+
+        /// <summary>Distance (m) at which a hostile coming for the flight breaks its formation.</summary>
+        internal static ConfigEntry<float> FormationBreakRange;
+
+        /// <summary>Longest (s) a flight holds formation before breaking anyway.</summary>
+        internal static ConfigEntry<float> FormationMaxHold;
+
+        /// <summary>Wingmen may peel off after their own targets (cover, support aircraft).</summary>
+        internal static ConfigEntry<bool> Wingmen;
+
         /// <summary>Skilled pilots overload air defences with enough missiles in the air at once.</summary>
         internal static ConfigEntry<bool> Saturation;
 
@@ -151,6 +166,16 @@ namespace NoPilotPlus
                 "An AI aircraft with no air-to-air missiles and no gun (or fuel below RetreatFuel) leaves the fight and runs for home instead of landing, shooting back as it goes.");
             RetreatFuel = file.Bind("Tactics", "RetreatFuel", 0.15f,
                 "Fuel share at which an AI aircraft leaves the fight.");
+            Formation = file.Bind("Teamwork", "Formation", true,
+                "Flights (mission-editor aircraft groups) hold formation on the way in: the lead flies a calm ingress, wingmen fly their slots, and the formation breaks apart when a hostile comes for the flight or a missile is in the air.");
+            FormationSpacing = file.Bind("Teamwork", "FormationSpacing", 70f,
+                "Slot spacing in metres: the lead's wingman sits this far out; trailing slots are stepped back and down. Used when the group's own formation spacing is not usable.");
+            FormationBreakRange = file.Bind("Teamwork", "FormationBreakRange", 12000f,
+                "A hostile aircraft closing or pointing at any member inside this distance (m) breaks the formation.");
+            FormationMaxHold = file.Bind("Teamwork", "FormationMaxHold", 180f,
+                "Longest time (s) a flight holds formation before breaking anyway.");
+            Wingmen = file.Bind("Teamwork", "Wingmen", true,
+                "Skilled wingmen peel off after their own targets once the formation is broken: a hostile on a flight mate's tail, or an unescorted support aircraft. At most half the flight; the lead never leaves its fight.");
             Saturation = file.Bind("Tactics", "Saturation", true,
                 "Skilled AI pilots attack an air-defence target with enough missiles in the air at once to overload its interceptors, firing the extra shots themselves when other aircraft have not already put them in the air.");
             SaturationExtraMax = file.Bind("Tactics", "SaturationExtraMax", 3,

@@ -46,6 +46,7 @@ namespace NoPilotPlus
             public float RidgeCrest;       // bait: the ridge top (local y)
             public float BaitMargin;       // bait: safety factor on the pull-up distance
             public string YoyoLogged;
+            public bool PincerLogged;
             public bool MergeChosen;
             public float OneCircleUntil;
             public float StartedMissiles, StartedAmmo;
@@ -87,6 +88,14 @@ namespace NoPilotPlus
         }
 
         internal static bool Flying(Aircraft a) => a != null && Runs.ContainsKey(a);
+
+        /// <summary>True while this aircraft is hunting (or has split to fight) the given target.</summary>
+        internal static bool IsTargeting(Aircraft a, Aircraft target)
+        {
+            if (a == null || target == null) return false;
+            if (Runs.TryGetValue(a, out var r) && r.Target == target) return true;
+            return false;
+        }
 
         /// <summary>True while the hunt is in its pursuit phase and does its own shooting.</summary>
         internal static bool IsPursuing(Aircraft a) => a != null && Runs.TryGetValue(a, out var r) && r.Kind == Kind.Hunt && r.Phase == 0;
@@ -158,6 +167,17 @@ namespace NoPilotPlus
             Aircraft target = ct as Aircraft;
             var profile = Settings.AirframeProfiles.Value ? Profiles.For(a) : null;
             if (profile != null && profile.Style == "striker" && target == null) return false; // a bomber does not go dogfighting
+            // A wingman that has split off goes after its own target first (cover, or a support aircraft).
+            if (Wingmen.TryGetTarget(a, out var splitTarget) && !splitTarget.disabled)
+            {
+                float sd = Vector3.Distance(splitTarget.transform.position, pos);
+                if (sd < HuntDropRange * 2f)
+                {
+                    Begin(a, Kind.Hunt, 0, splitTarget, now, $"split target {Name(splitTarget)} {sd:0} m away");
+                    Hunts++;
+                    return true;
+                }
+            }
             float dist = 0f, offNose = 180f;
             if (target != null && !target.disabled)
             {
@@ -440,6 +460,41 @@ namespace NoPilotPlus
                 {
                     Vector3 right = tr.right;
                     aim = (aim - 2f * right * Vector3.Dot(aim, right)).normalized; // the mirror turn: away from them
+                }
+            }
+
+            // Pincer: a flight mate nearer the same target takes it head on; this one swings to the far flank
+            // until 1.5 km out, so the target cannot turn into both.
+            if (haveTarget && targetDist > 1500f)
+            {
+                Aircraft nearer = null;
+                float nearerDist = targetDist;
+                foreach (var m in Flight.Mates(a))
+                {
+                    if (m == null || m.disabled) continue;
+                    if (!Runs.TryGetValue(m, out var mr) || mr.Kind != Kind.Hunt || mr.Target != run.Target) continue;
+                    float d = Vector3.Distance(m.transform.position, run.Target.transform.position);
+                    if (d < nearerDist) { nearerDist = d; nearer = m; }
+                }
+                if (nearer != null)
+                {
+                    Vector3 tPos = run.Target.transform.position;
+                    Vector3 mateLine = tPos - nearer.transform.position;
+                    mateLine.y = 0f;
+                    Vector3 flank = Vector3.Cross(Vector3.up, mateLine.sqrMagnitude > 1f ? mateLine.normalized : fwd);
+                    float sgn = Mathf.Sign(Vector3.Dot(a.transform.position - tPos, flank));
+                    if (sgn == 0f) sgn = 1f;
+                    Vector3 point = tPos + flank * sgn * Mathf.Min(targetDist * 0.4f, 1500f) * Mathf.Clamp01((targetDist - 1500f) / 1500f);
+                    Vector3 flankDir = point - a.transform.position;
+                    if (flankDir.sqrMagnitude > 1f)
+                    {
+                        aim = flankDir.normalized;
+                        if (!run.PincerLogged)
+                        {
+                            run.PincerLogged = true;
+                            Plugin.Log.LogInfo($"{Name(a)}: pincer with {Name(nearer)}, swinging {(sgn > 0 ? "right" : "left")} flank on {Name(run.Target)}.");
+                        }
+                    }
                 }
             }
 

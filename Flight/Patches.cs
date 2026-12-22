@@ -38,9 +38,30 @@ namespace NoPilotPlus
                 }),
                 prefix: nameof(AutoAimPrefix), owner: typeof(FlightPatches));
 
+            Plugin.Patch("formation: stock attack AI paused while holding",
+                AccessTools.Method(typeof(AIPilotCombatModes), "RunAttackMode"),
+                prefix: nameof(HoldAttackPrefix), owner: typeof(FlightPatches));
+            Plugin.Patch("formation: stock combat mode choice paused while holding",
+                AccessTools.Method(typeof(AIPilotCombatModes), "ChooseCombatMode"),
+                prefix: nameof(HoldAttackPrefix), owner: typeof(FlightPatches));
             Plugin.Patch("reset flight state per mission",
                 AccessTools.Method(typeof(MissionManager), nameof(MissionManager.SetMission)),
                 postfix: nameof(SetMissionPostfix), owner: typeof(FlightPatches));
+        }
+
+        /// <summary>
+        /// While the flight holds formation on the way in, the stock combat AI's attack decisions and shooting are
+        /// skipped: the lead flies the calm ingress the wingmen can hold, instead of turning hard and firing early.
+        /// The formation breaks on the first sign of the fight, and the stock AI resumes at once.
+        /// </summary>
+        private static bool HoldAttackPrefix(AIPilotCombatModes __instance)
+        {
+            try
+            {
+                var a = Api.AircraftOf(__instance);
+                return !(Settings.Enabled.Value && Settings.Formation.Value && a != null && Api.IsAi(a) && Formation.Holding(a));
+            }
+            catch { return true; }
         }
 
         private static void SetMissionPostfix()
@@ -48,6 +69,9 @@ namespace NoPilotPlus
             Controller.Reset();
             Stress.Reset();
             Escalation.Reset();
+            Flight.Reset();
+            Formation.Reset();
+            Wingmen.Reset();
             Salvo.Reset();
             Defence.Reset();
             Jamming.Reset();
@@ -56,11 +80,23 @@ namespace NoPilotPlus
             Shots.Reset();
         }
 
+        private static bool ConfigLooksLikeAi(Aircraft a) => a != null && a.IsServer && a.Player == null && !a.disabled;
+
         private static void FilterInputsPostfix(Aircraft __instance)
         {
+            if (!ConfigLooksLikeAi(__instance)) return;
             Escalation.Update(__instance);
             Salvo.Tick(__instance);
             Retreat.Tick(__instance);
+            Flight.Tick(__instance);
+            Wingmen.Tick(__instance);
+            if (Formation.Deconflict(__instance)) return;
+            if (Formation.Holding(__instance))
+            {
+                if (Formation.FlyLead(__instance)) return;
+                if (Formation.Split(__instance)) return;
+                if (Formation.Fly(__instance)) return;
+            }
             Defence.Tick(__instance);
             Fight.Tick(__instance);
             Controller.Hook(__instance);

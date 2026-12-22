@@ -169,7 +169,7 @@ flare/jammer discipline, counter-missile shots, gun defence.
 Energy picture and style choice, hunt state machine, extend/re-engage, vertical fight, crank/drag-and-pump, snap
 shots, ripostes, over-the-shoulder shots, post-stall set, winchester/fuel retreat.
 
-**Phase 4 — teamwork.**
+**Phase 4 — teamwork (done).**
 Read `UnitGroup`/`UnitFormation`; lead/wingman control, formation flying, bracket, deconfliction and splits, wingman
 target autonomy, rejoin/recall.
 

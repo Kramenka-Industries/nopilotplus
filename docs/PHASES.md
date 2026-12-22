@@ -210,19 +210,52 @@ defence. `EnergyPicture.OutClimbs` and `Threat.TryFindRidge` are already in plac
 Checks: same-airframe duels against stock AI; joust runs (survival rate logged); no ejection mid-manoeuvre; no
 breakups (Phase 1 governor); every manoeuvre logged at start and end with reason.
 
-## Phase 4 — teamwork
+## Phase 4 — teamwork (done; pincer in the hunt; wingman target control for skilled pilots only)
 
-- Read `UnitGroup`/`UnitFormation`/`UnitGroupMember` on spawn; classify lead/wingman; respect `detached`.
-- Lead flies a calm ingress in formation mode; wingmen fly the slot (`Formation.cs`): feed-forward lead velocity
-  plus slot swing, correction capped, AoA-compensated nose, lead's bank, throttle trim, 30 m spacing.
-- Bracket on the way in (wingmen 35° off the line, alternating); formation break into the fight with split headings;
-  deconfliction (closest approach prediction, vertical separation) always on for groupmates.
-- Wingman autonomy: most urgent threat, target's wingmen, unescorted support aircraft; at most half the flight;
-  leash, recall, rejoin; bravery scales readiness.
-- Rejoin after the fight; formation reassembly before escort/CAP station.
+Game data: mission-editor `SavedUnitGroup` -> runtime `UnitGroup` (`members`, `leaderID`, `TryGetLeader`,
+`Formation` (`UnitFormation`: `formationShape`, `formationSpacing`), `looseFormation`, `unitGroupType`), read
+through `Unit.TryGetUnitGroup`. Aircraft formations have no runtime offsets in the stock game
+(`SetFormationShape_AircraftFormation` is empty), and aircraft are not `ICommandable` in 0.35, so the mod computes
+the slots itself; the group's own formation shape and spacing are honoured when usable.
 
-Checks: 4-ship breaks into a fight with no collisions (closest approach logged); formation held within tens of metres
-on ingress; wingmen call split/rejoin.
+Files:
+
+- `Team/Flight.cs` — flights from unit groups: aircraft members not detached, leader first, the rest ordered by
+  persistent ID so every aircraft agrees on slots without communication; slot offsets by `FormationShape`
+  (Offensive = line abreast, Box, Column = trail, Defensive = wide echelon) with a finger-four/vic/echelon fallback;
+  spacing from the group (clamped 30-400 m, x1.6 if loose) else `FormationSpacing` (70 m). Holding state: starts on
+  its own, breaks on lead lost, a missile warning, a member already fighting (defence/fight/retreat), a hostile
+  closing or pointing at any member inside `FormationBreakRange` (12 km), or after `FormationMaxHold` (180 s). On a
+  break, the lead's flat heading is remembered and each wingman gets a split direction for 3 s: 30 deg off that
+  heading to its slot's side, stacked by slot. Logs `flight of N holding formation` and `broke formation (reason)`.
+- `Team/Formation.cs` — the flying, through the mod's rate controller in the `FilterInputs` postfix:
+  - Wingman slot keeping (takeover within 2.5 km of the slot, release beyond 3 km, lead pulling > 3.5 g, ground
+    under 300 m): slot velocity (lead's velocity plus the slot's swing round the lead as it turns) plus a capped
+    correction (25 m/s near the slot to 70 m/s far out), 30 m spacing from the rest of the flight, lead's throttle
+    trimmed, bank-to-turn steering with AoA fade (no stall in formation) and idle + speed brake when overshooting.
+  - Lead ingress: straight for the side's known position of its target at 90% cruise throttle, holding its entry
+    height (climbing if under 600 m), banking at most 30 deg.
+  - Break split for 3 s (a missile inside 2.5 km takes priority).
+  - Deconfliction for flight mates, always on (even outside formation): a mate within 150 m predicted to reach a
+    25 m miss inside 2.5 s (or inside 50 m and closing faster than 3 m/s) is turned away from toward vertical
+    separation; logs `avoiding <mate> N m away, T s from collision`.
+- `AIPilotCombatModes.RunAttackMode` / `ChooseCombatMode` prefixes: while the flight holds formation the stock
+  combat AI is paused (no early shooting, no hard turns to attack); it resumes on the break.
+- `Team/Wingmen.cs` — wingman autonomy after the break (skilled wingmen, or not holding, at most half the flight,
+  the lead never leaves its fight, a two-ship stays together, 12 s rethink, 30 km leash, 75 s max, rejoins on
+  "lead needs help"): peel off after a hostile pointing at a flight mate from behind inside 2.5 km (cover), or an
+  unescorted support aircraft (no gun and no air-to-air missiles) within 20 km nobody is on yet. Bravery sets how
+  readily a wingman goes. `Fight.TryHunt` pursues the split target first. Logs `splitting from <lead>: ...` and
+  `rejoining <lead>'s flight (reason)`.
+- `Combat/Fight.cs` pincer: while hunting the same target as a flight mate that is nearer to it, from beyond 1.5 km,
+  swing out to the far flank until 1.5 km, so the target cannot turn into both.
+- Settings (`[Teamwork]`): `Formation`, `FormationSpacing`, `FormationBreakRange`, `FormationMaxHold`, `Wingmen`.
+
+Deferred: target selection for low-skill wingmen (only the mod's own hunt reads split targets), the stock AI's own
+target choice, and echelon/route-level mission cooperation (Phase 5 escorts).
+
+Checks: logged lines for holding, break with reason, slot entry, splits/rejoins and deconfliction; two- and
+four-ship flights hold formation on the way in and break into a fight with no collisions.
 
 ## Phase 5 — mission profiles
 
