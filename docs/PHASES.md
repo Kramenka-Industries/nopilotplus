@@ -66,6 +66,10 @@ Files and responsibilities:
   - `Turn(from, to, gain, max)` axis-angle turn, `KeepUp` roll-to-level, `FlatOf`, `BankAngle`, `AoA`, `PullUp`.
   - `Hook(a)` (called from the `FilterInputs` postfix): ground-rush pull-up for combat AI; later phases add
     manoeuvres here in priority order (deconflict → defence → manoeuvre → hunt).
+- `Flight/Escalation.cs` — veteran growth: each AI aircraft's skill and bravery rise from their spawn values by a
+  per-minute rate up to caps (defaults skill +0.01/min to 1.5, bravery +0.01/min to 0.8), measured from mission
+  time; a mission-scripted change (ModifyUnitOutcome) re-bases the aircraft so the script stays in charge. Runs from
+  the `FilterInputs` postfix, at most once a second per aircraft. Settings are in the `[Escalation]` section.
 - `Flight/Patches.cs` — Harmony entry points:
   - `Aircraft.FilterInputs` postfix → `Controller.Hook`.
   - `ControlsFilter.FlyByWire.Filter` prefix/postfix → limiter: for AI aircraft, cap `gLimitPositive` at `SafeG`
@@ -74,6 +78,7 @@ Files and responsibilities:
   - `AutopilotPlane.AutoAim` prefix → energy floor: skilled AI above `cornerSpeed * profile.EnergyFloor` gets
     `effort = max(effort, 1.01)`; below it the stock proportional turn lets it rebuild speed.
   - Optional structure log line at first measurement (`<name> structure: joints at N% of break load at X g, ...`).
+  - `FilterInputs` postfix also calls `Escalation.Update`.
 
 Checks: `just build`; in a free-flight or quick mission with AI jets, log shows one profile line per airframe and a
 structure line on the first fast pull; no wing losses in a multi-minute furball; ground-rush pull-ups on a low

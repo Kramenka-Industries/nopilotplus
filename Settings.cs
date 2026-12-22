@@ -35,6 +35,21 @@ namespace NoPilotPlus
         /// <summary>Minimum radar altitude (m) for limiter lift and aggressive steering.</summary>
         internal static ConfigEntry<float> LowAltitudeFloor;
 
+        /// <summary>Skill and bravery grow with mission time up to their caps.</summary>
+        internal static ConfigEntry<bool> SkillEscalation;
+
+        /// <summary>Skill gained per minute of mission time.</summary>
+        internal static ConfigEntry<float> SkillPerMinute;
+
+        /// <summary>Highest skill escalation raises an AI pilot to.</summary>
+        internal static ConfigEntry<float> SkillCap;
+
+        /// <summary>Bravery gained per minute of mission time.</summary>
+        internal static ConfigEntry<float> BraveryPerMinute;
+
+        /// <summary>Highest bravery escalation raises an AI pilot to.</summary>
+        internal static ConfigEntry<float> BraveryCap;
+
         internal static void Bind(ConfigFile file)
         {
             Enabled = file.Bind("General", "Enabled", true,
@@ -55,6 +70,16 @@ namespace NoPilotPlus
                 "Read each airframe's numbers and derive its fighting style and energy floor; loads BepInEx/config/NoPilotPlus/airframe-profiles.json when present.");
             EnergyFight = file.Bind("Flight", "EnergyFight", true,
                 "Skilled AI pilots steer at full effort while above their airframe's energy floor instead of easing off with speed.");
+            SkillEscalation = file.Bind("Escalation", "Enabled", true,
+                "AI pilots grow more skilled and braver as the mission goes on, from the skill and bravery they spawned with.");
+            SkillPerMinute = file.Bind("Escalation", "SkillPerMinute", 0.01f,
+                "Skill gained per minute of mission time.");
+            SkillCap = file.Bind("Escalation", "SkillCap", 1.5f,
+                "Highest skill veteran growth raises an AI pilot to.");
+            BraveryPerMinute = file.Bind("Escalation", "BraveryPerMinute", 0.01f,
+                "Bravery gained per minute of mission time.");
+            BraveryCap = file.Bind("Escalation", "BraveryCap", 0.8f,
+                "Highest bravery veteran growth raises an AI pilot to.");
         }
     }
 }

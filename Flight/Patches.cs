@@ -47,10 +47,12 @@ namespace NoPilotPlus
         {
             Controller.Reset();
             Stress.Reset();
+            Escalation.Reset();
         }
 
         private static void FilterInputsPostfix(Aircraft __instance)
         {
+            Escalation.Update(__instance);
             Controller.Hook(__instance);
         }
 
