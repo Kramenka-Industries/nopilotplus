@@ -31,11 +31,16 @@ The plugin's settings live in `BepInEx/config/ki.nopilotplus.cfg` (also visible 
 ## Flight-test survey (optional)
 
 Every airframe's handling numbers (sustained turn, acceleration, roll, low-speed pitch) are estimated from its static
-stats by default. To measure them instead, run `just survey` (or start the game with `-nppSurvey`; `-nppOnly
-"Name,Name"` limits it to matching aircraft and merges into the existing file). The game loads Free Flight, measures
-each installed fixed-wing airframe through `BepInEx/config/NoPilotPlus/airframe-profiles.json` and quits. A full
-survey refits the estimate for unsurveyed aircraft; a filtered one only merges its aircraft. The log and a CSV land
-next to the game executable in `NoPilotPlus-survey/`.
+stats by default. To measure them instead, tick **`[Survey] RunOnNextMission`** in
+`BepInEx/config/ki.nopilotplus.cfg` (or Configuration Manager's F1 page) and load any single-player mission: the
+survey runs, writes `BepInEx/config/NoPilotPlus/airframe-profiles.json`, switches itself off and quits the game. The
+`Only` option (comma list of name fragments) limits it to matching aircraft and merges into the existing file, `Out`
+picks the log folder and `NoQuit` leaves the game running.
+
+The same survey can be started from the command line for scripted runs: `just survey` (or the game with `-nppSurvey`,
+`-nppOnly "Name,Name"`, `-nppOut <dir>`, `-nppNoQuit`). A full survey refits the estimate for unsurveyed aircraft; a
+filtered one only merges its aircraft. The log and a CSV land in `NoPilotPlus-survey/` under the game folder by
+default.
 
 ## Mission profiles
 

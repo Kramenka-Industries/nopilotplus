@@ -99,13 +99,26 @@ namespace NoPilotPlus
             return fallback;
         }
 
-        internal static bool Requested => Environment.GetCommandLineArgs().Any(a => a.Equals("-nppSurvey", StringComparison.OrdinalIgnoreCase));
+        private static bool CommandLine => Environment.GetCommandLineArgs().Any(a => a.Equals("-nppSurvey", StringComparison.OrdinalIgnoreCase));
+
+        /// <summary>Chosen either by the command line (-nppSurvey) or the [Survey] RunOnNextMission config toggle.</summary>
+        internal static bool Requested => CommandLine || (Settings.SurveyRun != null && Settings.SurveyRun.Value);
 
         /// <summary>Waits for a single-player mission, runs the survey and quits the game.</summary>
         internal static IEnumerator Launch()
         {
-            string outDir = Arg("-nppOut", Path.Combine(Paths.GameRootPath, "NoPilotPlus-survey"));
+            // A config-triggered survey turns itself off straight away so it cannot run twice.
+            if (!CommandLine && Settings.SurveyRun != null && Settings.SurveyRun.Value)
+            {
+                Settings.SurveyRun.Value = false;
+                try { Plugin.Instance.Config.Save(); } catch { /* still off for this session */ }
+                Log("survey: started from config [Survey] RunOnNextMission (switch cleared).");
+            }
+            string outDir = Arg("-nppOut", "");
+            if (outDir.Length == 0) outDir = Settings.SurveyOut != null && !string.IsNullOrEmpty(Settings.SurveyOut.Value)
+                ? Settings.SurveyOut.Value : Path.Combine(Paths.GameRootPath, "NoPilotPlus-survey");
             string only = Arg("-nppOnly", "");
+            if (only.Length == 0 && Settings.SurveyOnly != null) only = Settings.SurveyOnly.Value ?? "";
             Directory.CreateDirectory(outDir);
             string logPath = Path.Combine(outDir, "survey.log");
             try { File.WriteAllText(logPath, $"start {DateTime.Now:O}\n"); } catch { /* no file log */ }
@@ -116,7 +129,8 @@ namespace NoPilotPlus
             Log("survey: mission loaded");
             yield return new WaitForSecondsRealtime(8f);
 
-            bool noQuit = Environment.GetCommandLineArgs().Any(a => a.Equals("-nppNoQuit", StringComparison.OrdinalIgnoreCase));
+            bool noQuit = Environment.GetCommandLineArgs().Any(a => a.Equals("-nppNoQuit", StringComparison.OrdinalIgnoreCase)) ||
+                          (Settings.SurveyNoQuit != null && Settings.SurveyNoQuit.Value);
             yield return Run(outDir, only);
             try { File.WriteAllText(Path.Combine(outDir, "ALL-DONE.txt"), DateTime.Now.ToString("O")); } catch { /* best effort */ }
             yield return new WaitForSecondsRealtime(1f);

@@ -303,8 +303,10 @@ aircraft; no landing while on CAP.
 
 ## Phase 6 — polish and tooling (done; performance review and multiplayer check still to do in-game)
 
-- `Flight/Survey.cs` — the flight-test survey runner, launched with `-nppSurvey` (optional `-nppOnly "Name,Name"`
-  and `-nppOut <dir>`, `-nppNoQuit`): waits for a single-player mission (`GameState.SinglePlayer` and
+- `Flight/Survey.cs` — the flight-test survey runner, started either by the `[Survey] RunOnNextMission` config
+  toggle (auto-clears itself and saves the config before running; `Only`, `OutputFolder`, `NoQuit` settings) or from
+  the command line with `-nppSurvey` (optional `-nppOnly "Name,Name"`, `-nppOut <dir>`, `-nppNoQuit`; command line
+  wins over config): waits for a single-player mission (`GameState.SinglePlayer` and
   `MissionManager.IsRunning`), parks the camera far above the map (`CameraBaseState` subclass), and for each
   installed fixed-wing airframe (no placeholder "?" definitions, no helicopters): spawns it via `Spawner.SpawnAircraft`
   at 5 km, 39 km from the camera, keeps it in the game's jointed physics (`CheckPhysicsLod` prefix forces complex and

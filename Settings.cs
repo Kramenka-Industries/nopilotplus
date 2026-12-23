@@ -116,6 +116,18 @@ namespace NoPilotPlus
         /// <summary>Escorts engage hostiles within this distance of the protected aircraft (m).</summary>
         internal static ConfigEntry<float> EscortEngageRange;
 
+        /// <summary>Run the flight-test survey when the next single-player mission loads (clears itself afterwards).</summary>
+        internal static ConfigEntry<bool> SurveyRun;
+
+        /// <summary>Comma list of airframe name fragments to survey; empty = every installed fixed-wing airframe.</summary>
+        internal static ConfigEntry<string> SurveyOnly;
+
+        /// <summary>Folder for the survey log, CSV and summary; empty = NoPilotPlus-survey under the game root.</summary>
+        internal static ConfigEntry<string> SurveyOut;
+
+        /// <summary>Leave the game running when the survey finishes instead of quitting.</summary>
+        internal static ConfigEntry<bool> SurveyNoQuit;
+
         /// <summary>Skilled pilots overload air defences with enough missiles in the air at once.</summary>
         internal static ConfigEntry<bool> Saturation;
 
@@ -196,6 +208,14 @@ namespace NoPilotPlus
                 "CAP aircraft engage hostiles inside this distance (m) of themselves before returning to the orbit; also the default station radius.");
             EscortEngageRange = file.Bind("Missions", "EscortEngageRange", 15000f,
                 "Escorts engage hostiles inside this distance (m) of the aircraft they protect.");
+            SurveyRun = file.Bind("Survey", "RunOnNextMission", false,
+                "Run the flight-test survey the next time a single-player mission loads: every installed fixed-wing airframe is measured and the results written to BepInEx/config/NoPilotPlus/airframe-profiles.json. The game quits when it finishes and this switch turns itself off.");
+            SurveyOnly = file.Bind("Survey", "Only", "",
+                "Comma-separated airframe name fragments to survey (empty = every installed fixed-wing airframe). A filtered survey merges into the existing airframe-profiles.json and keeps the fleet-wide numbers.");
+            SurveyOut = file.Bind("Survey", "OutputFolder", "",
+                "Folder for the survey log, CSV and summary (empty = NoPilotPlus-survey in the game folder).");
+            SurveyNoQuit = file.Bind("Survey", "NoQuit", false,
+                "Leave the game running when the survey finishes instead of quitting.");
             Saturation = file.Bind("Tactics", "Saturation", true,
                 "Skilled AI pilots attack an air-defence target with enough missiles in the air at once to overload its interceptors, firing the extra shots themselves when other aircraft have not already put them in the air.");
             SaturationExtraMax = file.Bind("Tactics", "SaturationExtraMax", 3,
