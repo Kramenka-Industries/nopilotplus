@@ -469,6 +469,13 @@ namespace NoPilotPlus
                 a.Ignition = true;
                 Log($"  {p.Name}: ignition was off; set directly.");
             }
+            // Engine components register themselves in Awake/OnEnable, which can lag the spawn by a few frames.
+            float engineWait = Time.time;
+            while (EngineCount(a) == 0 && Time.time - engineWait < 3f)
+            {
+                yield return new WaitForFixedUpdate();
+                if (!Alive(a, out why)) { _fail = why; yield break; }
+            }
             if (!PowerPlantUsable(a, out string plantWhy)) { _fail = plantWhy; yield break; }
 
             float spoolStart = Time.time, lastSpoolLog = 0f;
@@ -508,17 +515,19 @@ namespace NoPilotPlus
         private static bool PowerPlantUsable(Aircraft a, out string why)
         {
             why = null;
-            if (a.engines == null || a.engines.Count == 0) { why = "no engines"; return false; }
+            int n = EngineCount(a);
+            if (n == 0) { why = "no engines"; return false; }
             bool capable = false;
             try { if (a.GetMaxThrust(out float maxThrust) && maxThrust > 1f) capable = true; } catch { }
             if (!capable)
                 try { if (a.GetMaxPower(out float maxPower) && maxPower > 1f) capable = true; } catch { }
-            for (int i = 0; i < a.engines.Count && !capable; i++)
-            {
-                var e = a.engines[i];
-                if (e == null) continue;
-                try { if (e.GetMaxThrust() > 1f) capable = true; } catch { }
-            }
+            if (!capable)
+                foreach (var e in AllEngines(a))
+                {
+                    if (e == null) continue;
+                    try { if (e.GetMaxThrust() > 1f) capable = true; } catch { }
+                    if (capable) break;
+                }
             if (!capable) { why = "no engine thrust or power capability"; return false; }
             float fuel = 1f;
             try { fuel = a.GetFuelLevel(); } catch { }
@@ -526,16 +535,37 @@ namespace NoPilotPlus
             return true;
         }
 
+        /// <summary>
+        /// Every engine on the aircraft: jets register in <c>engineStates</c> (Turbofan/Turbojet), propellers in
+        /// <c>engines</c> (PropFan/ConstantSpeedProp); both lists are the aircraft's own and may overlap.
+        /// </summary>
+        private static IEnumerable<IEngine> AllEngines(Aircraft a)
+        {
+            if (a == null) yield break;
+            if (a.engineStates != null)
+                for (int i = 0; i < a.engineStates.Count; i++)
+                    if (a.engineStates[i] != null) yield return a.engineStates[i];
+            if (a.engines != null)
+                for (int i = 0; i < a.engines.Count; i++)
+                    if (a.engines[i] != null) yield return a.engines[i];
+        }
+
+        private static int EngineCount(Aircraft a)
+        {
+            int n = 0;
+            if (a == null) return 0;
+            if (a.engineStates != null) n += a.engineStates.Count;
+            if (a.engines != null) n += a.engines.Count;
+            return n;
+        }
+
         /// <summary>Lowest RPM ratio across the engines (0-1); the survey waits for every engine to spool to 0.85.</summary>
         private static float MinRpmRatio(Aircraft a)
         {
-            if (a.engines == null || a.engines.Count == 0) return 0f;
             float min = 1f;
             int n = 0;
-            for (int i = 0; i < a.engines.Count; i++)
+            foreach (var e in AllEngines(a))
             {
-                var e = a.engines[i];
-                if (e == null) continue;
                 n++;
                 float r;
                 try { r = e.GetRPMRatio(); } catch { r = 0f; }
@@ -738,6 +768,10 @@ namespace NoPilotPlus
             float pull = ff + 0.08f * (want - aoa) - 0.03f * aoaRate;
             if (aoa > _alpha - 0.5f) pull = Mathf.Min(pull, Mathf.Max(0f, (want - aoa) * 0.15f));
             if (aoa > _alpha + 1.5f) pull = Mathf.Min(pull, -0.3f);
+            // Back the pull off as the measured joint load approaches the break point: the g cap alone reacts a
+            // step late on an airframe whose structure is weaker than its g limit (the survey must not tear it).
+            float stress = Stress.StressOf(a);
+            if (stress > 0.5f) pull *= Mathf.Lerp(1f, 0.15f, Mathf.InverseLerp(0.5f, 0.75f, stress));
             pull = Mathf.Clamp(pull, -1f, 3f);
             return (roll + tr.right * -pull, 1f);
         }
@@ -778,9 +812,7 @@ namespace NoPilotPlus
             float thrust = 0f;
             try
             {
-                if (a.engines != null)
-                    for (int i = 0; i < a.engines.Count; i++)
-                        if (a.engines[i] != null) thrust += a.engines[i].GetThrust();
+                foreach (var e in AllEngines(a)) thrust += e.GetThrust();
             }
             catch { }
             return thrust;

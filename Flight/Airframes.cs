@@ -192,13 +192,21 @@ namespace NoPilotPlus
 
                 float thrust = 0f;
                 if (a.GetMaxThrust(out float shipThrust) && shipThrust > 0f) thrust = shipThrust;
-                if (thrust <= 0f && a.engines != null)
+                if (thrust <= 0f)
                 {
-                    for (int i = 0; i < a.engines.Count; i++)
-                    {
-                        var engine = a.engines[i];
-                        if (engine != null) thrust += Mathf.Max(0f, engine.GetMaxThrust());
-                    }
+                    // Jets register in engineStates (Turbofan/Turbojet), propellers in engines (PropFan/ConstantSpeedProp).
+                    if (a.engineStates != null)
+                        for (int i = 0; i < a.engineStates.Count; i++)
+                        {
+                            var engine = a.engineStates[i];
+                            if (engine != null) thrust += Mathf.Max(0f, engine.GetMaxThrust());
+                        }
+                    if (a.engines != null)
+                        for (int i = 0; i < a.engines.Count; i++)
+                        {
+                            var engine = a.engines[i];
+                            if (engine != null) thrust += Mathf.Max(0f, engine.GetMaxThrust());
+                        }
                 }
                 if (thrust <= 0f && a.GetMaxPower(out float power) && power > 0f)
                 {
@@ -246,9 +254,15 @@ namespace NoPilotPlus
                 const System.Reflection.BindingFlags Flags = System.Reflection.BindingFlags.Instance |
                     System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
                 var engines = new List<Component>();
-                if (live != null && live.engines != null)
-                    for (int i = 0; i < live.engines.Count; i++)
-                        if (live.engines[i] is Component c) engines.Add(c);
+                if (live != null)
+                {
+                    if (live.engineStates != null)
+                        for (int i = 0; i < live.engineStates.Count; i++)
+                            if (live.engineStates[i] is Component c) engines.Add(c);
+                    if (live.engines != null)
+                        for (int i = 0; i < live.engines.Count; i++)
+                            if (live.engines[i] is Component c) engines.Add(c);
+                }
                 if (engines.Count == 0 && d.unitPrefab != null)
                 {
                     foreach (var e in d.unitPrefab.GetComponentsInChildren<IEngine>(true))

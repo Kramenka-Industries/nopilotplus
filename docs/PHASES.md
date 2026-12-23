@@ -345,9 +345,11 @@ NoCampaign side: `Source/Commander/NoCampaignApi.cs` (public, versioned, read-on
   and stock AI off for it (`Api.IsAi` excludes the subject; `AutopilotPlane.AutoAim`,
   `Pilot.Pilot_OnAeroInputsApplied`, pilot g damage and pilot state changes are held off), waits for ignition and
   for every engine's RPM ratio to reach 0.85 (turbines take seconds to spool; `TurbineEngine.GetThrust` is 0 by
-  design) and flies it with the mod's own rate controller. Each trial is capped by the airframe's own g limit and
-  the structure governor (`Survey.SafeG`, with joint readings taken each step and reset spikes skipped), has a
-  hard AoA limiter, is aborted on damage, departure, loss or nearby traffic and retried up to three times at a new
+  design; jets register in `Aircraft.engineStates`, propellers in `Aircraft.engines`, so both lists are read) and
+  flies it with the mod's own rate controller. Each trial is capped by the airframe's own g limit and the structure
+  governor (`Survey.SafeG`, with joint readings taken each step and reset spikes skipped), eases its pull off as
+  the measured joint load passes 50% of the break load, has a hard AoA limiter, is aborted on damage, departure,
+  loss or nearby traffic and retried up to three times at a new
   safe point; the survey aborts without touching the store if the mission ends or spawning fails three times in a
   row: acceleration from the tested corner speed (clamped to 0.98x top speed), sustained and peak turn, turn bleed,
   peak g, highest AoA, peak roll rate (3 s with the high-speed roll reduction bypassed) and low-speed pitch
