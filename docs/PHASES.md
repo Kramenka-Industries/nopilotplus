@@ -331,10 +331,13 @@ NoCampaign side: `Source/Commander/NoCampaignApi.cs` (public, versioned, read-on
   wrapped in one try/catch so a fault cannot throw out of a Harmony postfix every physics step (Harmony would log it
   every time, and BepInEx writes the log synchronously).
 - `Flight/Survey.cs` — the flight-test survey runner, started either by the `[Survey] RunOnNextMission` config
-  toggle (auto-clears itself, verifies the file and saves the config before running; `Only`, `OutputFolder`, `NoQuit`
+  toggle (polled from `Plugin.Update`, so a toggle set in Configuration Manager after startup also starts; it
+  auto-clears itself, verifies the file and saves the config before running; `Only`, `OutputFolder`, `NoQuit`
   settings) or from the command line with `-nppSurvey` (optional `-nppOnly "Name,Name"`, `-nppOut <dir>`,
-  `-nppNoQuit`; command line wins over config): waits for a single-player mission (`GameState.SinglePlayer` and
-  `MissionManager.IsRunning`), parks the camera far above the map (`CameraBaseState` subclass), and for each
+  `-nppNoQuit`; command line wins over config). It shows the survey state in the game's message feed
+  (`MessageUI.GameMessage`: active on mission load, airframes to measure, done/aborted) and logs it, waits for a
+  single-player mission (`GameState.SinglePlayer` and `MissionManager.IsRunning`, logging the game state every
+  10 s while waiting), parks the camera far above the map (`CameraBaseState` subclass), and for each
   installed fixed-wing airframe (no placeholder "?" definitions, no helicopters): spawns it via `Spawner.SpawnAircraft`
   under a unique name at 5 km in a clear test area chosen far from every mission unit, keeps it in the game's
   jointed physics (the `CheckPhysicsLod` prefix and a `SetSimplePhysics` prefix block both the LOD switch and the

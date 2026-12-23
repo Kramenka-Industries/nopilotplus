@@ -56,9 +56,33 @@ namespace NoPilotPlus
         private static int _initialParts;
         private static bool _trialActive;
         private static int _spawnCounter;
+        private static bool _launched;
 
         internal static bool IsSubject(Aircraft a) => a != null && a == _subject;
         internal static bool Running => _running;
+
+        /// <summary>
+        /// Polled from Plugin.Update: starts the survey as soon as the request is seen, whether the switch was set
+        /// before startup or ticked in Configuration Manager while the game is running (including mid-mission).
+        /// </summary>
+        internal static void Poll()
+        {
+            if (_launched || !Requested) return;
+            _launched = true;
+            Plugin.Instance.StartCoroutine(Launch());
+        }
+
+        /// <summary>Shows a message in the game's message feed (and logs it) so the survey state is visible in game.</summary>
+        internal static void Notify(string message)
+        {
+            Log("survey: " + message);
+            try
+            {
+                var ui = SceneSingleton<MessageUI>.i;
+                if (ui != null) ui.GameMessage("No Pilot Plus: " + message);
+            }
+            catch (Exception ex) { Plugin.Log.LogWarning("survey: in-game message failed: " + ex.Message); }
+        }
 
         /// <summary>
         /// The g a survey trial may pull: the airframe's own g limit (stock and fly-by-wire, whichever is lower) and
@@ -222,9 +246,14 @@ namespace NoPilotPlus
             try { File.WriteAllText(logPath, $"start {DateTime.Now:O}\n"); } catch { /* no file log */ }
             _log = line => { try { File.AppendAllText(logPath, line + "\n"); } catch { /* best effort */ } };
             Log($"survey: waiting for a single-player mission (out {outDir})");
+            int waited = 0;
             while (!(GameManager.gameState == GameState.SinglePlayer && MissionManager.IsRunning))
+            {
                 yield return new WaitForSecondsRealtime(1f);
-            Log("survey: mission loaded");
+                if (++waited % 10 == 0)
+                    Log($"survey: still waiting (game state {GameManager.gameState}, mission running {(MissionManager.IsRunning ? "yes" : "no")})");
+            }
+            Notify("flight-test survey active - starting measurements in 8 s");
             yield return new WaitForSecondsRealtime(8f);
 
             bool noQuit = Environment.GetCommandLineArgs().Any(a => a.Equals("-nppNoQuit", StringComparison.OrdinalIgnoreCase)) ||
@@ -255,11 +284,12 @@ namespace NoPilotPlus
                 yield break;
             }
             Log($"survey: {all.Count} fixed-wing airframe(s)");
+            Notify($"flight-test survey running: {all.Count} airframe(s) to measure");
             _verbose = only.Length > 0;
             FactionHQ hq = FirstHq();
             if (hq == null)
             {
-                Log("survey: no faction HQ available; is a mission loaded?");
+                Notify("survey stop: no faction HQ available");
                 yield break;
             }
             var park = new ParkedCamera();
@@ -403,7 +433,7 @@ namespace NoPilotPlus
             _trialActive = false;
             if (aborted)
             {
-                Log("survey: aborted; the store and CSV were not written.");
+                Notify("flight-test survey aborted (mission ended or spawn failed); store unchanged");
                 yield break;
             }
             bool partial = only.Length > 0;
@@ -411,6 +441,7 @@ namespace NoPilotPlus
             try { WriteCsv(Path.Combine(outDir, "airframe-survey.csv"), results); } catch (Exception ex) { Log("survey: csv: " + ex.Message); }
             int okCount = results.Count(r => r.Measured);
             Log($"survey: {okCount} measured, {results.Count - okCount} not measured.");
+            Notify($"flight-test survey done: {okCount} measured, {results.Count - okCount} failed");
         }
 
         private static bool MissionActive =>

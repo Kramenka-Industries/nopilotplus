@@ -40,8 +40,13 @@ namespace NoPilotPlus
             if (Failed.Count > 0)
                 Log.LogWarning($"{Name}: {Failed.Count} feature(s) could not be patched and are off: {string.Join(", ", Failed)}.");
             Log.LogInfo($"{Name} {Version} loaded.");
-            if (Survey.Requested) StartCoroutine(Survey.Launch());
         }
+
+        /// <summary>
+        /// Polls the survey request every frame: the [Survey] RunOnNextMission switch may be ticked in Configuration
+        /// Manager after the plugin loaded, and a pending request must start as soon as it is seen.
+        /// </summary>
+        private void Update() => Survey.Poll();
 
         private void OnDestroy()
         {
