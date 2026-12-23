@@ -227,21 +227,26 @@ namespace NoPilotPlus
             bool found = false;
             try
             {
-                var behaviours = live != null ? live.GetComponentsInChildren<MonoBehaviour>(true) : null;
-                if ((behaviours == null || behaviours.Length == 0) && d.unitPrefab != null)
-                    behaviours = d.unitPrefab.GetComponentsInChildren<MonoBehaviour>(true);
-                if (behaviours != null)
+                // Only engines vector thrust (Turbofan/Turbojet have a `thrustVectoring` Vector3 field): checking the
+                // engine components instead of every MonoBehaviour on the prefab keeps the first profile read cheap.
+                const System.Reflection.BindingFlags Flags = System.Reflection.BindingFlags.Instance |
+                    System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+                var engines = new List<Component>();
+                if (live != null && live.engines != null)
+                    for (int i = 0; i < live.engines.Count; i++)
+                        if (live.engines[i] is Component c) engines.Add(c);
+                if (engines.Count == 0 && d.unitPrefab != null)
                 {
-                    const System.Reflection.BindingFlags Flags = System.Reflection.BindingFlags.Instance |
-                        System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
-                    foreach (var behaviour in behaviours)
-                    {
-                        if (behaviour == null) continue;
-                        var field = behaviour.GetType().GetField("thrustVectoring", Flags);
-                        if (field == null || field.FieldType != typeof(Vector3)) continue;
-                        var v = (Vector3)field.GetValue(behaviour);
-                        if (Mathf.Abs(v.x) > 0.01f) { found = true; break; }
-                    }
+                    foreach (var e in d.unitPrefab.GetComponentsInChildren<IEngine>(true))
+                        if (e is Component c) engines.Add(c);
+                }
+                foreach (var engine in engines)
+                {
+                    if (engine == null) continue;
+                    var field = engine.GetType().GetField("thrustVectoring", Flags);
+                    if (field == null || field.FieldType != typeof(Vector3)) continue;
+                    var v = (Vector3)field.GetValue(engine);
+                    if (Mathf.Abs(v.x) > 0.01f) { found = true; break; }
                 }
             }
             catch (Exception ex)

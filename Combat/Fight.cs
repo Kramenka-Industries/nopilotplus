@@ -149,7 +149,7 @@ namespace NoPilotPlus
             catch (Exception ex)
             {
                 Runs.Remove(a);
-                Plugin.Log.LogWarning("Fight control failed, handing back to the AI: " + ex.Message);
+                Diagnostics.Warn("fight:" + a.GetInstanceID(), "Fight control failed, handing back to the AI: " + ex);
             }
         }
 

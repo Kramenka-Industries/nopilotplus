@@ -34,7 +34,7 @@ namespace NoPilotPlus
                 postfix: nameof(RunEvadeModePostfix), owner: typeof(Orders));
         }
 
-        internal static void Reset() { }
+        internal static void Reset() => Steers.Clear();
 
         private static bool Active(Aircraft a)
         {
@@ -228,6 +228,16 @@ namespace NoPilotPlus
 
         // ---- steering -------------------------------------------------------------------------------
 
+        private sealed class Steer
+        {
+            public bool Valid;
+            public GlobalPosition Destination;
+            public float Altitude;
+            public float Until;
+        }
+
+        private static readonly Dictionary<Aircraft, Steer> Steers = new Dictionary<Aircraft, Steer>();
+
         private static void RunEvadeModePostfix(AIPilotCombatModes __instance, ref GlobalPosition evadeDestination)
         {
             try
@@ -239,14 +249,29 @@ namespace NoPilotPlus
                 if (Threat.Inbound(a, out _, out _, out float impact, out _) && impact < 12f) return;
                 var profile = MissionProfiles.For(a);
                 if (profile == null) return;
-                if (!TrySteer(a, profile, __instance, out Vector3 aim, out float altitude)) return;
-                evadeDestination = aim.ToGlobalPosition();
-                if (altitude > 0f)
+                // Recomputing the profile's steer point (nearest hostile, radar, orbit, escort) scans the side's
+                // tracking database: do it 2-3 times a second and reuse the result every step in between.
+                float now = Time.time;
+                if (!Steers.TryGetValue(a, out var st) || now >= st.Until)
                 {
-                    Api.SteerTo(__instance, evadeDestination, altitude);
-                    Api.SteerDestination(__instance, evadeDestination);
+                    if (Steers.Count > 256) Api.Prune(Steers);
+                    st = new Steer { Until = now + 0.4f };
+                    if (TrySteer(a, profile, __instance, out Vector3 aim, out float altitude))
+                    {
+                        st.Valid = true;
+                        st.Destination = aim.ToGlobalPosition();
+                        st.Altitude = altitude;
+                    }
+                    Steers[a] = st;
                 }
-                else Api.SteerDestination(__instance, evadeDestination);
+                if (!st.Valid) return;
+                evadeDestination = st.Destination;
+                if (st.Altitude > 0f)
+                {
+                    Api.SteerTo(__instance, st.Destination, st.Altitude);
+                    Api.SteerDestination(__instance, st.Destination);
+                }
+                else Api.SteerDestination(__instance, st.Destination);
             }
             catch { /* steering only */ }
         }

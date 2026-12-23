@@ -61,12 +61,14 @@ namespace NoPilotPlus
 
         private sealed class Entry
         {
-            public string Signature;
+            public int Stations;
+            public uint StationSum;
             public MissionProfile Profile;
         }
 
         private static readonly Dictionary<Aircraft, Entry> Cache = new Dictionary<Aircraft, Entry>();
         private static List<Rule> _rules;
+        private static float _nextRulesCheck;
         private static DateTime _rulesStamp;
         private static readonly HashSet<string> Logged = new HashSet<string>();
 
@@ -101,11 +103,11 @@ namespace NoPilotPlus
         internal static MissionProfile For(Aircraft a)
         {
             if (a == null || a.definition == null) return null;
-            string signature = Signature(a);
-            if (Cache.TryGetValue(a, out var e) && e.Signature == signature) return e.Profile;
+            StationSig(a, out int stationCount, out uint stationSum);
+            if (Cache.TryGetValue(a, out var e) && e.Stations == stationCount && e.StationSum == stationSum) return e.Profile;
             if (Cache.Count > 256) Api.Prune(Cache);
             var profile = Assign(a);
-            Cache[a] = new Entry { Signature = signature, Profile = profile };
+            Cache[a] = new Entry { Stations = stationCount, StationSum = stationSum, Profile = profile };
             if (profile != null && profile.Kind != MissionKind.Auto)
             {
                 string key = profile.Kind + "|" + Name(a);
@@ -118,19 +120,20 @@ namespace NoPilotPlus
             return profile;
         }
 
-        private static string Signature(Aircraft a)
+        /// <summary>Cheap loadout signature (no allocation): number of stations and a hash of their weapon infos.</summary>
+        private static void StationSig(Aircraft a, out int count, out uint sum)
         {
-            int n = 0;
-            uint sum = 0;
-            if (a.weaponStations != null)
-                for (int i = 0; i < a.weaponStations.Count; i++)
-                {
-                    var s = a.weaponStations[i];
-                    if (s == null) continue;
-                    n++;
-                    sum = sum * 31 + (s.WeaponInfo != null ? (uint)s.WeaponInfo.GetInstanceID() : 0u) + (uint)(s.Cargo ? 1 : 0);
-                }
-            return n + ":" + sum;
+            count = 0;
+            sum = 0;
+            var stations = a.weaponStations;
+            if (stations == null) return;
+            for (int i = 0; i < stations.Count; i++)
+            {
+                var s = stations[i];
+                if (s == null) continue;
+                count++;
+                sum = sum * 31 + (s.WeaponInfo != null ? (uint)s.WeaponInfo.GetInstanceID() : 0u) + (uint)(s.Cargo ? 1 : 0);
+            }
         }
 
         private static MissionProfile Assign(Aircraft a)
@@ -259,6 +262,8 @@ namespace NoPilotPlus
 
         private static List<Rule> Rules()
         {
+            if (_rules != null && Time.unscaledTime < _nextRulesCheck) return _rules;
+            _nextRulesCheck = Time.unscaledTime + 5f;
             string path = FilePath;
             try
             {

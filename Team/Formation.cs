@@ -53,17 +53,20 @@ namespace NoPilotPlus
         // ---- per-step entry points ------------------------------------------------------------------
 
         /// <summary>Deconfliction between flight mates; true when it is flying the jet this step.</summary>
+        private static readonly List<Aircraft> MateBuffer = new List<Aircraft>(8);
+
         internal static bool Deconflict(Aircraft a)
         {
             if (a == null || a.rb == null || !Settings.Formation.Value) return false;
-            var mates = Flight.Mates(a);
-            if (mates.Count == 0) return false;
+            int mateCount = Flight.MatesInto(a, MateBuffer);
+            if (mateCount == 0) return false;
             Aircraft worst = null;
             float worstTime = float.MaxValue;
             Vector3 worstRel = Vector3.zero;
             Vector3 vel = Api.Velocity(a);
-            foreach (var other in mates)
+            for (int i = 0; i < MateBuffer.Count; i++)
             {
+                var other = MateBuffer[i];
                 if (other == null || other.disabled || other.rb == null) continue;
                 Vector3 rel = other.transform.position - a.transform.position;
                 float d = rel.magnitude;

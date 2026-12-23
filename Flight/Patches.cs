@@ -81,6 +81,7 @@ namespace NoPilotPlus
             Orders.Reset();
             MissionProfiles.Reset();
             Profiles.ResetCache();
+            Diagnostics.Reset();
         }
 
         private static bool ConfigLooksLikeAi(Aircraft a) => a != null && a.IsServer && a.Player == null && !a.disabled;
@@ -88,21 +89,44 @@ namespace NoPilotPlus
         private static void FilterInputsPostfix(Aircraft __instance)
         {
             if (!ConfigLooksLikeAi(__instance)) return;
-            Escalation.Update(__instance);
-            Salvo.Tick(__instance);
-            Retreat.Tick(__instance);
-            Flight.Tick(__instance);
-            Wingmen.Tick(__instance);
-            if (Formation.Deconflict(__instance)) return;
-            if (Formation.Holding(__instance))
+            // One try/catch for the whole per-step pipeline: a fault in one module must not throw out of a Harmony
+            // postfix every physics step for every aircraft (Harmony would log it every time, and the log is written
+            // synchronously: that alone can stall the game). The warning is rate-limited per aircraft.
+            try
             {
-                if (Formation.FlyLead(__instance)) return;
-                if (Formation.Split(__instance)) return;
-                if (Formation.Fly(__instance)) return;
+                long t0 = Diagnostics.Begin();
+                Escalation.Update(__instance);
+                Diagnostics.End("escalation", t0); t0 = Diagnostics.Begin();
+                Salvo.Tick(__instance);
+                Diagnostics.End("salvo", t0); t0 = Diagnostics.Begin();
+                Retreat.Tick(__instance);
+                Diagnostics.End("retreat", t0); t0 = Diagnostics.Begin();
+                Flight.Tick(__instance);
+                Wingmen.Tick(__instance);
+                Diagnostics.End("team", t0); t0 = Diagnostics.Begin();
+                if (Formation.Deconflict(__instance)) { Diagnostics.End("deconflict", t0); return; }
+                Diagnostics.End("deconflict", t0); t0 = Diagnostics.Begin();
+                if (Formation.Holding(__instance))
+                {
+                    if (Formation.FlyLead(__instance) || Formation.Split(__instance) || Formation.Fly(__instance))
+                    {
+                        Diagnostics.End("formation", t0);
+                        return;
+                    }
+                }
+                Diagnostics.End("formation", t0); t0 = Diagnostics.Begin();
+                Defence.Tick(__instance);
+                Diagnostics.End("defence", t0); t0 = Diagnostics.Begin();
+                Fight.Tick(__instance);
+                Diagnostics.End("fight", t0); t0 = Diagnostics.Begin();
+                Controller.Hook(__instance);
+                Diagnostics.End("controller", t0);
             }
-            Defence.Tick(__instance);
-            Fight.Tick(__instance);
-            Controller.Hook(__instance);
+            catch (System.Exception ex)
+            {
+                Diagnostics.Warn("step:" + __instance.GetInstanceID(),
+                    $"Flight step failed for {(__instance.definition != null ? __instance.definition.unitName : __instance.name)} (handed back to the stock AI): {ex}");
+            }
         }
 
         /// <summary>

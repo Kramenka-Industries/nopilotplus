@@ -61,6 +61,8 @@ namespace NoPilotPlus
         private static readonly Dictionary<Aircraft, float> LastDefence = new Dictionary<Aircraft, float>();
         private static readonly Dictionary<Aircraft, Missile> LastDefended = new Dictionary<Aircraft, Missile>();
         private static readonly Dictionary<Aircraft, float> NextFlares = new Dictionary<Aircraft, float>();
+        private static readonly Dictionary<Aircraft, FlareEjector[]> EjectorCache = new Dictionary<Aircraft, FlareEjector[]>();
+        private static readonly Dictionary<Aircraft, float> NextJam = new Dictionary<Aircraft, float>();
         private static readonly HashSet<Missile> Notched = new HashSet<Missile>();
         private static readonly HashSet<Missile> Intercepted = new HashSet<Missile>();
 
@@ -77,6 +79,8 @@ namespace NoPilotPlus
             LastDefence.Clear();
             LastDefended.Clear();
             NextFlares.Clear();
+            EjectorCache.Clear();
+            NextJam.Clear();
             Notched.Clear();
             Intercepted.Clear();
         }
@@ -163,7 +167,7 @@ namespace NoPilotPlus
             catch (Exception ex)
             {
                 Runs.Remove(a);
-                Plugin.Log.LogWarning("Defence failed, handing back to the AI: " + ex.Message);
+                Diagnostics.Warn("defence:" + a.GetInstanceID(), "Defence failed, handing back to the AI: " + ex);
             }
         }
 
@@ -448,7 +452,11 @@ namespace NoPilotPlus
             bool radar = Threat.IsRadarGuided(missile);
             if (radar)
             {
-                JamPods(a, missile);
+                if (!NextJam.TryGetValue(a, out float jamAt) || now >= jamAt)
+                {
+                    NextJam[a] = now + 0.2f;
+                    JamPods(a, missile);
+                }
             }
             else if (impact <= 5f && now >= NextFlare(a))
             {
@@ -546,7 +554,11 @@ namespace NoPilotPlus
             int flares = 0;
             try
             {
-                var ejectors = a.GetComponentsInChildren<FlareEjector>(true);
+                if (!EjectorCache.TryGetValue(a, out var ejectors) || ejectors == null || ejectors.Length == 0)
+                {
+                    ejectors = a.GetComponentsInChildren<FlareEjector>(true);
+                    EjectorCache[a] = ejectors;
+                }
                 for (int i = 0; i < ejectors.Length; i++) flares += ejectors[i] != null ? ejectors[i].ammo : 0;
             }
             catch { /* none */ }
@@ -620,7 +632,8 @@ namespace NoPilotPlus
             if (!Settings.TerrainMasking.Value || !Api.Skilled(a)) return;
             float next = NextMaskCheck.TryGetValue(a, out float t) ? t : 0f;
             if (now < next) return;
-            NextMaskCheck[a] = now + 0.5f;
+            // Stagger the checks across aircraft so the terrain line-of-sight searches do not all land in one step.
+            NextMaskCheck[a] = now + 0.75f + (a.GetInstanceID() & 15) * 0.03125f;
             if (Runs.TryGetValue(a, out var run) && run.Phase < Recover) return;
             if (Fight.Flying(a)) return;
 

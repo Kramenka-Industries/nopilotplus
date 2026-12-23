@@ -303,6 +303,11 @@ aircraft; no landing while on CAP.
 
 ## Phase 6 — polish and tooling (done; performance review and multiplayer check still to do in-game)
 
+- `Diagnostics.cs` — `[Diagnostics]` config: `ProfileSlow` (per-segment timers in the per-step hook and the mission
+  steering postfix, worst/total logged every 5 s, single slow calls over `SlowLogMs` logged at once) and a
+  rate-limited `Warn` used by the per-step failure handlers. The whole per-step pipeline in `FilterInputsPostfix` is
+  wrapped in one try/catch so a fault cannot throw out of a Harmony postfix every physics step (Harmony would log it
+  every time, and BepInEx writes the log synchronously).
 - `Flight/Survey.cs` — the flight-test survey runner, started either by the `[Survey] RunOnNextMission` config
   toggle (auto-clears itself and saves the config before running; `Only`, `OutputFolder`, `NoQuit` settings) or from
   the command line with `-nppSurvey` (optional `-nppOnly "Name,Name"`, `-nppOut <dir>`, `-nppNoQuit`; command line
@@ -321,6 +326,13 @@ aircraft; no landing while on CAP.
 - `just survey [only]` — launches the game into Free Flight with the survey flags.
 - `Profiles` (Phase 1) already loads the store: a surveyed airframe uses its measured numbers instead of the
   estimates, and anything not surveyed keeps working on the estimator.
+
+Performance notes from the review: the mission-steering postfix on `RunEvadeMode` (runs every physics step for every
+AI aircraft) now caches its steer point for 0.4 s instead of scanning the tracking database each step; riposte target
+scans run at 5 Hz; flight-mate deconfliction reuses a list instead of allocating one per step; terrain-masking checks
+are staggered across aircraft; flare ejector components are cached instead of re-fetched; the mission profile cache
+uses an allocation-free loadout signature; `missions.txt` is stat-checked at most every 5 s; thrust-vectoring
+detection inspects engine components only, not every MonoBehaviour on the prefab.
 
 Still to do in-game: a performance pass with many aircraft (decisions are 1–2 Hz per aircraft; the survey is the
 heaviest path and only runs on demand) and a multiplayer check with a stock client (all writes are behind

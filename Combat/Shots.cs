@@ -24,6 +24,7 @@ namespace NoPilotPlus
         private const float FriendlyCone = 6f;     // deg
 
         private static readonly Dictionary<Aircraft, float> NextRiposte = new Dictionary<Aircraft, float>();
+        private static readonly Dictionary<Aircraft, float> NextRiposteScan = new Dictionary<Aircraft, float>();
         private static readonly Dictionary<Aircraft, float> NextParthian = new Dictionary<Aircraft, float>();
         private static readonly Dictionary<Aircraft, float> NextSnap = new Dictionary<Aircraft, float>();
         private static readonly Dictionary<Aircraft, float> NextGuns = new Dictionary<Aircraft, float>();
@@ -33,6 +34,7 @@ namespace NoPilotPlus
         internal static void Reset()
         {
             NextRiposte.Clear();
+            NextRiposteScan.Clear();
             NextParthian.Clear();
             NextSnap.Clear();
             NextGuns.Clear();
@@ -134,6 +136,9 @@ namespace NoPilotPlus
             if (Fight.IsPursuing(a)) return; // the hunt does its own shooting
             float now = Time.time;
             if (NextRiposte.TryGetValue(a, out float next) && now < next) return;
+            // Look around for a target at 5 Hz, not every physics step (this scans the aircraft list).
+            if (NextRiposteScan.TryGetValue(a, out float scanAt) && now < scanAt) return;
+            NextRiposteScan[a] = now + 0.2f;
 
             Vector3 pos = a.transform.position, fwd = a.transform.forward;
             Aircraft best = null;

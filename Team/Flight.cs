@@ -135,12 +135,23 @@ namespace NoPilotPlus
         /// <summary>The other aircraft of the flight.</summary>
         internal static List<Aircraft> Mates(Aircraft a)
         {
-            var g = GroupFor(a);
             var list = new List<Aircraft>();
-            if (g == null) return list;
-            foreach (var m in g.Members)
-                if (m != a && m != null && !m.disabled) list.Add(m);
+            MatesInto(a, list);
             return list;
+        }
+
+        /// <summary>Fills an existing list with the other aircraft of the flight (no per-call allocation).</summary>
+        internal static int MatesInto(Aircraft a, List<Aircraft> into)
+        {
+            into.Clear();
+            var g = GroupFor(a);
+            if (g == null) return 0;
+            for (int i = 0; i < g.Members.Count; i++)
+            {
+                var m = g.Members[i];
+                if (m != a && m != null && !m.disabled) into.Add(m);
+            }
+            return into.Count;
         }
 
         internal static bool SameFlight(Aircraft a, Aircraft b)

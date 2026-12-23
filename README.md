@@ -42,6 +42,14 @@ The same survey can be started from the command line for scripted runs: `just su
 filtered one only merges its aircraft. The log and a CSV land in `NoPilotPlus-survey/` under the game folder by
 default.
 
+## Performance / diagnostics
+
+`[Diagnostics] ProfileSlow = true` in the config times each per-step AI segment (escalation, defence, fight,
+formation, controller, mission steering) and logs the worst and total milliseconds every 5 s as `[profile] ...` lines,
+plus any single segment over `SlowLogMs` (default 5 ms) as it happens. Use it if the game hangs or stutters: the log
+shows whether a stall comes from the mod and which segment. Repeated internal errors are logged at most once every
+10 s per aircraft so a fault cannot flood the log.
+
 ## Mission profiles
 
 AI aircraft are given a mission profile: `cap`, `sweep`, `intercept`, `escort`, `sead`, `strike`, `cas` or `antiship`

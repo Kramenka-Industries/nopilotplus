@@ -208,6 +208,7 @@ namespace NoPilotPlus
                 "CAP aircraft engage hostiles inside this distance (m) of themselves before returning to the orbit; also the default station radius.");
             EscortEngageRange = file.Bind("Missions", "EscortEngageRange", 15000f,
                 "Escorts engage hostiles inside this distance (m) of the aircraft they protect.");
+            Diagnostics.Bind(file);
             SurveyRun = file.Bind("Survey", "RunOnNextMission", false,
                 "Run the flight-test survey the next time a single-player mission loads: every installed fixed-wing airframe is measured and the results written to BepInEx/config/NoPilotPlus/airframe-profiles.json. The game quits when it finishes and this switch turns itself off.");
             SurveyOnly = file.Bind("Survey", "Only", "",
