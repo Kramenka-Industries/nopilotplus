@@ -129,6 +129,37 @@ namespace NoPilotPlus
             return best;
         }
 
+        /// <summary>
+        /// A hostile that is an immediate threat rather than a target of opportunity: pointing at us (within
+        /// <paramref name="cone"/>) inside <paramref name="range"/>, or close behind (inside
+        /// <paramref name="behindRange"/>). Used when the aircraft's own target is something else (a ground task).
+        /// </summary>
+        internal static Aircraft ImmediateThreat(Aircraft a, float range, float behindRange, out float dist, out float offNose)
+        {
+            Aircraft best = null;
+            dist = float.MaxValue;
+            offNose = 180f;
+            if (a == null || a.NetworkHQ == null) return null;
+            Vector3 pos = a.transform.position, fwd = a.transform.forward;
+            var all = UnitRegistry.allAircraft;
+            for (int i = 0; i < all.Count; i++)
+            {
+                var h = all[i];
+                if (h == null || h == a || h.disabled || h.NetworkHQ == null || h.NetworkHQ == a.NetworkHQ) continue;
+                Vector3 rel = h.transform.position - pos;
+                float d = rel.magnitude;
+                if (d >= dist || d < 1f) continue;
+                float off = Vector3.Angle(fwd, rel);
+                bool behind = off > 100f && d < behindRange;
+                bool pointing = d < range && Vector3.Angle(h.transform.forward, -rel) < 35f;
+                if (!behind && !pointing) continue;
+                best = h;
+                dist = d;
+                offNose = off;
+            }
+            return best;
+        }
+
         /// <summary>A friendly aircraft in the line of fire (within 6 deg of the nose and nearer than the target): hold fire.</summary>
         internal static bool FriendlyInLine(Aircraft a, Vector3 fwd, float targetDist)
         {

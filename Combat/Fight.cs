@@ -186,7 +186,9 @@ namespace NoPilotPlus
                 offNose = Vector3.Angle(fwd, rel);
                 if (dist > HuntDropRange || offNose > 110f) target = null;
             }
-            if (target == null) target = Threat.NearestHostile(a, HuntRange, 100f, out dist, out offNose);
+            // The stock target is not an aircraft (a ground task, or none): only a hostile that is an immediate threat —
+            // pointing at us inside 6 km, or close behind inside 2.5 km — is fought, never a bandit merely ahead.
+            if (target == null) target = Threat.ImmediateThreat(a, 6000f, 2500f, out dist, out offNose);
             if (target == null) return false;
 
             Begin(a, Kind.Hunt, 0, target, now, $"target {dist:0} m, {offNose:0} deg off the nose");
@@ -198,6 +200,8 @@ namespace NoPilotPlus
         {
             var profile = Settings.AirframeProfiles.Value ? Profiles.For(a) : null;
             if (profile == null || !profile.JoustAverse) return false;
+            // Crank is for air-to-air engagements: not for a ground task the commander (or the stock AI) gave us.
+            if (Interop.IsTasked(a) && !(Api.CombatTarget(Api.CombatState(a)) is Aircraft)) return false;
             if (!Ready(a, Kind.Crank, 20f, now)) return false;
             if (a.radarAlt < 700f) return false;
             Aircraft target = Threat.NearestHostile(a, 16000f, 40f, out float dist, out _);
@@ -235,7 +239,7 @@ namespace NoPilotPlus
                 }
             }
 
-            // Offensive Kulbit: the target is well off the nose but in missile reach.
+            // Offensive Kulbit: an air-to-air target well off the nose but in missile reach (never against a ground task).
             Aircraft target = Api.CombatTarget(Api.CombatState(a)) as Aircraft;
             if (target != null && !target.disabled && a.radarAlt > 2500f && Ready(a, Kind.Kulbit, 25f, now))
             {

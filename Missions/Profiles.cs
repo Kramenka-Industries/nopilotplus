@@ -28,6 +28,7 @@ namespace NoPilotPlus
     {
         internal MissionKind Kind;
         internal string Source = "inferred";
+        internal bool FromFile;               // set by a missions.txt rule: the mission author assigned it, so it owns steering
         internal bool HasStation;
         internal GlobalPosition Station;      // map coordinates, as in the mission file
         internal float Altitude = -1f;        // m above the datum (y), or -1 if none given
@@ -144,6 +145,7 @@ namespace NoPilotPlus
                 var p = new MissionProfile
                 {
                     Kind = rule.Kind,
+                    FromFile = true,
                     Source = "missions.txt: " + rule.Text,
                     HasStation = rule.HasStation,
                     Station = rule.Station,
@@ -232,6 +234,7 @@ namespace NoPilotPlus
             if (a == null) return false;
             var p = For(a);
             if (p == null) return false;
+            if (!p.FromFile) return false; // only an author-assigned station keeps an aircraft from landing
             if (p.Kind != MissionKind.Cap && p.Kind != MissionKind.Sweep) return false;
             if (!Api.Skilled(a)) return false;
             float fuel = 1f;

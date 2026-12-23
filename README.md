@@ -50,6 +50,13 @@ plus any single segment over `SlowLogMs` (default 5 ms) as it happens. Use it if
 shows whether a stall comes from the mod and which segment. Repeated internal errors are logged at most once every
 10 s per aircraft so a fault cannot flood the log.
 
+## Coexistence
+
+With **NO Dynamic Campaign** (NoCampaign) installed, its AI commander owns strategy (its flights keep their task
+target, area and retirement) and this mod flies the tactics for every AI aircraft, with target picks of other skilled
+AI weighted towards the commander's focus area. See [docs/DESIGN.md](docs/DESIGN.md) ("Coexistence") and NoCampaign's
+`docs/INTEROP.md`.
+
 ## Mission profiles
 
 AI aircraft are given a mission profile: `cap`, `sweep`, `intercept`, `escort`, `sead`, `strike`, `cas` or `antiship`

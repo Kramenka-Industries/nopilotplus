@@ -164,7 +164,9 @@ namespace NoPilotPlus
                 return;
             }
 
-            var station = AamStation(a, bestDist, 0.7f, 5000f, out var info);
+            // A tasked aircraft on a ground task keeps its air-to-air missiles for self-defence only.
+            bool groundTask = Interop.IsTasked(a) && !(Api.CombatTarget(Api.CombatState(a)) is Aircraft);
+            var station = AamStation(a, bestDist, 0.7f, groundTask ? 2500f : 5000f, out var info);
             if (station == null) return;
             if (FireAt(a, station, best))
             {

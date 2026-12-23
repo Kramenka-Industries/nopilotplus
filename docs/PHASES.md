@@ -301,6 +301,28 @@ Checks: `Mission ...` log lines per aircraft with the source; CAP orbiting the s
 picking emitting radars; Strike/CAS/Anti-ship priorities visible in the chosen targets; Escort trailing the protected
 aircraft; no landing while on CAP.
 
+## Interop: NoCampaign commander (done)
+
+`Interop.cs` discovers `NoCampaign.NoCampaignApi` by reflection (`IsFlight`, `TryGetTaskArea`, `TryGetFocusArea`;
+soft dependency, delegates, fails open; `[Tactics] RespectExternalTasking` default on). Changes:
+
+- `Missions/Orders.cs`: `AssessHQTargets` and `RunEvadeMode` postfixes skip commander flights; the `RunEvadeMode`
+  steering only runs for `missions.txt` profiles (`MissionProfile.FromFile`), never inferred ones; profile target
+  weighting x2 inside the faction focus area, x0.5 outside.
+- `Combat/Fight.cs`: the hunt's fallback when the stock target is not an aircraft is `Threat.ImmediateThreat` (pointing
+  at us inside 6 km, or behind inside 2.5 km) instead of `NearestHostile(4 km, 100 deg)`; `TryCrank` needs an
+  air-to-air target for a tasked aircraft.
+- `Combat/Retreat.cs`: a tasked flight only leaves on emergency fuel (half `RetreatFuel`), not Winchester;
+  `MissionProfiles.KeepsStation` (landing-switch block) only for `missions.txt` profiles.
+- `Combat/Shots.cs`: riposte missiles of a tasked aircraft on a ground task are limited to 2.5 km.
+- `Team/Flight.cs` / `Flight/Patches.cs`: the formation breaks when a member has a target assigned; the hold prefix
+  only pauses the stock attack AI while the target is null, so postfixes (the commander's area clamp among them) run
+  whenever there is a target.
+- Log: `NoCampaign commander detected: ...` once at first lookup.
+
+NoCampaign side: `Source/Commander/NoCampaignApi.cs` (public, versioned, read-only: `CommanderActive`, `AnyFlight`,
+`IsFlight`, `TryGetTaskArea`, `TryGetFocusArea`), `docs/INTEROP.md`, DECISIONS D-034.
+
 ## Phase 6 — polish and tooling (done; performance review and multiplayer check still to do in-game)
 
 - `Diagnostics.cs` — `[Diagnostics]` config: `ProfileSlow` (per-segment timers in the per-step hook and the mission

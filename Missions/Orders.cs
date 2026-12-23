@@ -55,6 +55,8 @@ namespace NoPilotPlus
                 // The stock method may have switched to the transport state (cargo): do not touch that.
                 if (a.pilots == null) return;
                 if (Api.CombatState(a) != __instance) return;
+                // A NoCampaign commander flight's target is its task: the commander sets it (and re-asserts it last).
+                if (Interop.IsTasked(a)) return;
                 var profile = MissionProfiles.For(a);
                 if (profile == null || !PrefersTargets(profile.Kind)) return;
                 if (TryPick(a, profile, out var target, out var station, out var tracking))
@@ -89,6 +91,12 @@ namespace NoPilotPlus
             var friendlyGround = profile.Kind == MissionKind.Cas ? FriendlyGround(hq) : null;
             float bravery = Mathf.Max(Api.Bravery(a), 0.2f);
 
+            // The commander's plan steers what non-tasked skilled aircraft go for: candidates inside the faction's
+            // focus area are preferred, ones outside it are de-prioritised. Nothing changes when there is no focus.
+            Interop.TryGetFocusArea(a, out Vector3 focusLocal, out float focusRadius);
+            bool hasFocus = focusRadius > 0f;
+            float focusR2 = focusRadius * focusRadius;
+
             float best = 0f;
             try
             {
@@ -102,6 +110,11 @@ namespace NoPilotPlus
                     float dist = Vector3.Distance(pos, myPos);
                     float weight = Weight(a, profile, unit, ti, dist, myPos, stationPoint, capRange, escort, friendlyGround);
                     if (weight <= 0f) continue;
+                    if (hasFocus)
+                    {
+                        float dx = pos.x - focusLocal.x, dz = pos.z - focusLocal.z;
+                        weight *= dx * dx + dz * dz <= focusR2 ? 2f : 0.5f;
+                    }
 
                     for (int i = 0; i < a.weaponStations.Count; i++)
                     {
@@ -249,6 +262,10 @@ namespace NoPilotPlus
                 if (Threat.Inbound(a, out _, out _, out float impact, out _) && impact < 12f) return;
                 var profile = MissionProfiles.For(a);
                 if (profile == null) return;
+                // Only a missions.txt profile owns navigation; inferred profiles leave the stock steering alone.
+                if (!profile.FromFile) return;
+                // A commander flight's steering is its task's: the commander holds it over its area.
+                if (Interop.IsTasked(a)) return;
                 // Recomputing the profile's steer point (nearest hostile, radar, orbit, escort) scans the side's
                 // tracking database: do it 2-3 times a second and reuse the result every step in between.
                 float now = Time.time;

@@ -294,6 +294,8 @@ namespace NoPilotPlus
                     var mw = ac.GetMissileWarningSystem();
                     if (mw != null && mw.IsWarning()) { reason = "missile inbound"; break; }
                     if (Fight.Flying(ac) || Defence.Flying(ac) || Retreat.IsRetreating(ac)) { reason = "member engaged"; break; }
+                    // A target assigned (by the stock AI or the commander): the flight stops parading and goes to work.
+                    if (Api.CombatTarget(Api.CombatState(ac)) != null) { reason = "target assigned"; break; }
                     if (Threat.NearestHostile(ac, breakRange, 180f, out float d, out _) != null && d < breakRange)
                     {
                         // Only a hostile actually coming for the flight breaks it: one closing or pointing at a member.

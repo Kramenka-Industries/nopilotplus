@@ -59,7 +59,10 @@ namespace NoPilotPlus
             try
             {
                 var a = Api.AircraftOf(__instance);
-                return !(Settings.Enabled.Value && Settings.Formation.Value && a != null && Api.IsAi(a) && Formation.Holding(a));
+                if (!(Settings.Enabled.Value && Settings.Formation.Value && a != null && Api.IsAi(a) && Formation.Holding(a))) return true;
+                // Only the no-target cruise is skipped: with a target assigned the attack mode (and every postfix on
+                // it, e.g. the commander's area clamp) runs as normal, and the formation breaks on assignment anyway.
+                return Api.CombatTarget(__instance) != null;
             }
             catch { return true; }
         }
@@ -82,6 +85,7 @@ namespace NoPilotPlus
             MissionProfiles.Reset();
             Profiles.ResetCache();
             Diagnostics.Reset();
+            Interop.Reset();
         }
 
         private static bool ConfigLooksLikeAi(Aircraft a) => a != null && a.IsServer && a.Player == null && !a.disabled;

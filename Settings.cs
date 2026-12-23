@@ -128,6 +128,9 @@ namespace NoPilotPlus
         /// <summary>Leave the game running when the survey finishes instead of quitting.</summary>
         internal static ConfigEntry<bool> SurveyNoQuit;
 
+        /// <summary>Defer to NoCampaign's commander: its flights keep their task target, steering and retirement.</summary>
+        internal static ConfigEntry<bool> RespectExternalTasking;
+
         /// <summary>Skilled pilots overload air defences with enough missiles in the air at once.</summary>
         internal static ConfigEntry<bool> Saturation;
 
@@ -217,6 +220,8 @@ namespace NoPilotPlus
                 "Folder for the survey log, CSV and summary (empty = NoPilotPlus-survey in the game folder).");
             SurveyNoQuit = file.Bind("Survey", "NoQuit", false,
                 "Leave the game running when the survey finishes instead of quitting.");
+            RespectExternalTasking = file.Bind("Tactics", "RespectExternalTasking", true,
+                "When NoCampaign's AI commander is installed, its flights keep their task target, steering and retirement (the commander owns strategy; this mod flies the tactics). Off: behave as if no commander were present.");
             Saturation = file.Bind("Tactics", "Saturation", true,
                 "Skilled AI pilots attack an air-defence target with enough missiles in the air at once to overload its interceptors, firing the extra shots themselves when other aircraft have not already put them in the air.");
             SaturationExtraMax = file.Bind("Tactics", "SaturationExtraMax", 3,

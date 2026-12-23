@@ -30,6 +30,27 @@ that performs a Cobra or a counter-missile shot pays for it in speed or ammo lik
 a client running the mod against a server without it changes nothing. No UI, no network messages, no new persistent
 state.
 
+**Coexistence with a strategic commander (NoCampaign).** When NoCampaign's AI commander is installed, its
+`NoCampaign.NoCampaignApi` is discovered once by reflection (`Interop.cs`, delegates, no boxing; soft dependency, any
+failure reverts to no-commander behaviour; `[Tactics] RespectExternalTasking`, default on). The boundary:
+
+- *Commander owns strategy*: which aircraft launch, with which loadout, to which area, against which class of target,
+  when to retire. No Pilot Plus leaves a commander flight's target, steering, task area and retirement alone.
+- *No Pilot Plus owns the tactics*: energy fighting, missile/gun defence, home-on-jam awareness, countermeasures,
+  riposte, formation, wingman cover, saturation. These apply to every AI aircraft, commander flights included.
+- *Targets inside the plan*: for aircraft the commander did not task, the profile target pick is weighted x2 inside
+  the faction's focus area and x0.5 outside it, so the plan still steers what skilled AI go for.
+- *Fights only when it is a fight*: when the assigned target is not an aircraft (a ground task, or none), the hunt
+  only starts for an immediate threat (a hostile pointing at us inside 6 km, or close behind inside 2.5 km), never a
+  bandit merely ahead; crank and offensive Kulbit need an air-to-air target; ripostes of a tasked aircraft on a ground
+  task are self-defence only (2.5 km).
+- *Retirement*: a tasked flight is retired by the commander; No Pilot Plus only leaves on emergency fuel
+  (half `RetreatFuel`), never on Winchester. The landing-switch block only applies to `missions.txt` station profiles.
+- *No skipped postfixes*: the formation hold only pauses the stock attack AI while the flight has no target; on target
+  assignment the formation breaks and every postfix on `RunAttackMode`/`ChooseCombatMode` runs.
+- `missions.txt` remains the mission author's override for non-commander AI; commander flights ignore it for targets
+  and steering.
+
 ## 2. What is carried over from NO-Aces-High
 
 Behaviour to re-implement (research and coefficients from its `AI-NOTES.md`):
@@ -202,3 +223,6 @@ client check, compatibility check with aircraft mods.
   controller and flown inside its envelope.
 - **Missions and orders.** A player's command must win: if the player tells a group to go somewhere, mission logic
   may not fight it.
+- **A strategic commander mod (NoCampaign).** It hooks the same AI target and steering methods; the interop contract
+  above (plus NoCampaign's own `Priority.Last` postfixes as a safety net) keeps its plan authoritative for its flights
+  and its focus bias effective for other skilled AI.

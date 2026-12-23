@@ -89,11 +89,16 @@ namespace NoPilotPlus
             why = null;
             float fuel = 1f;
             try { fuel = a.GetFuelLevel(); } catch { /* no tanks */ }
-            if (fuel > 0f && fuel < Settings.RetreatFuel.Value)
+            bool tasked = Interop.IsTasked(a);
+            // A commander flight retires on the commander's order (task done, time up). We only step in on emergency
+            // fuel so it never flames out in mid-mission; Winchester does not turn a tasked flight around.
+            float fuelFloor = tasked ? Settings.RetreatFuel.Value * 0.5f : Settings.RetreatFuel.Value;
+            if (fuel > 0f && fuel < fuelFloor)
             {
                 why = $"fuel at {fuel:P0}";
                 return true;
             }
+            if (tasked) return false;
             if (Winchester(a))
             {
                 why = "no air-to-air missiles and no gun";
