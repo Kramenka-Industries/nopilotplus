@@ -301,9 +301,25 @@ Checks: `Mission ...` log lines per aircraft with the source; CAP orbiting the s
 picking emitting radars; Strike/CAS/Anti-ship priorities visible in the chosen targets; Escort trailing the protected
 aircraft; no landing while on CAP.
 
-## Phase 6 — polish and tooling
+## Phase 6 — polish and tooling (done; performance review and multiplayer check still to do in-game)
 
-- Live flight-test survey runner (`-nppSurvey`, `-nppOnly "Name"`): spawn/park, measure, merge into the store.
-- Vanilla survey file shipped in the repo; README profile table.
-- Performance pass with many aircraft (all decisions 1–2 Hz, no allocations); multiplayer check with a stock client.
-- Compatibility pass with installed aircraft mods; per-feature toggles and defaults review.
+- `Flight/Survey.cs` — the flight-test survey runner, launched with `-nppSurvey` (optional `-nppOnly "Name,Name"`
+  and `-nppOut <dir>`, `-nppNoQuit`): waits for a single-player mission (`GameState.SinglePlayer` and
+  `MissionManager.IsRunning`), parks the camera far above the map (`CameraBaseState` subclass), and for each
+  installed fixed-wing airframe (no placeholder "?" definitions, no helicopters): spawns it via `Spawner.SpawnAircraft`
+  at 5 km, 39 km from the camera, keeps it in the game's jointed physics (`CheckPhysicsLod` prefix forces complex and
+  blocks the switch), switches the AI off (`AutopilotPlane.AutoAim` prefix and `Pilot.Pilot_OnAeroInputsApplied`
+  prefix) and flies it with the mod's own rate controller (the safe-g cap is skipped for the test jet), measuring
+  acceleration, sustained and peak turn at the FBW AoA limit, turn bleed, peak g, highest AoA (departs), peak roll
+  rate and low-speed pitch authority. Speed resets move every part's rigidbody so no joint is loaded; peak readings
+  ignore the first 0.5 s. `Profiles.SaveSurvey` then estimates unmeasured types, derives tactics for all, refits the
+  estimator coefficients and the fleet thresholds (full survey only; `-nppOnly` merges and keeps them), writes
+  `BepInEx/config/NoPilotPlus/airframe-profiles.json` and a CSV (`airframe-survey.csv`) plus `survey.log` in the
+  output folder (`NoPilotPlus-survey` under the game root by default), and the game quits.
+- `just survey [only]` — launches the game into Free Flight with the survey flags.
+- `Profiles` (Phase 1) already loads the store: a surveyed airframe uses its measured numbers instead of the
+  estimates, and anything not surveyed keeps working on the estimator.
+
+Still to do in-game: a performance pass with many aircraft (decisions are 1–2 Hz per aircraft; the survey is the
+heaviest path and only runs on demand) and a multiplayer check with a stock client (all writes are behind
+`Api.IsAi`, which requires `IsServer`).

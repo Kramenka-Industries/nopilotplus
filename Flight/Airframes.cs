@@ -57,7 +57,7 @@ namespace NoPilotPlus
             public List<AirframeProfile> Airframes;
         }
 
-        private sealed class Coefficients
+        internal sealed class Coefficients
         {
             public float TurnBase = 13.60f, TurnPerTW = 0.13f, TurnPerWL = 0.0350f, TurnPerAlpha = 0.213f, TurnVectoring = 0.20f;
             public float BleedBase = 3.24f, BleedPerTW = 1.52f;
@@ -143,7 +143,7 @@ namespace NoPilotPlus
 
         // ---- static stats --------------------------------------------------------------------------
 
-        private static AirframeProfile ReadStatic(Aircraft a)
+        internal static AirframeProfile ReadStatic(Aircraft a)
         {
             var d = a.definition;
             var ps = a.GetAircraftParameters();
@@ -254,7 +254,7 @@ namespace NoPilotPlus
 
         // ---- estimator -----------------------------------------------------------------------------
 
-        private static void Estimate(AirframeProfile p)
+        internal static void Estimate(AirframeProfile p)
         {
             float tw = p.ThrustToWeight > 0f ? p.ThrustToWeight : 0.7f;
             float wl = p.WingLoading > 0f ? p.WingLoading : 400f;
@@ -270,7 +270,7 @@ namespace NoPilotPlus
 
         // ---- tactics -------------------------------------------------------------------------------
 
-        private static void Derive(AirframeProfile p)
+        internal static void Derive(AirframeProfile p)
         {
             var notes = new List<string>();
             float thr = TurnFighterThreshold, acc = FleetAccel;
@@ -410,6 +410,98 @@ namespace NoPilotPlus
             };
             File.WriteAllText(path, JsonConvert.SerializeObject(store, Formatting.Indented));
             ResetCache();
+        }
+
+        // ---- survey results -----------------------------------------------------------------------
+
+        /// <summary>
+        /// Stores the results of a flight-test survey: estimates any unmeasured airframe, derives tactics for all,
+        /// refits the estimator and fleet thresholds from a complete survey (a partial one keeps the existing fit),
+        /// and writes the measured profiles (merged when partial).
+        /// </summary>
+        internal static void SaveSurvey(List<AirframeProfile> results, bool partial, Action<string> log)
+        {
+            var good = results.Where(r => r.Measured && r.Mass > 0f && r.Thrust > 0f && r.WingArea > 0f && r.CornerSpeed >= 60f).ToList();
+            if (!partial && good.Count > 0)
+            {
+                Fit(good, log);
+                var turns = good.Select(r => r.SustainedTurn).OrderBy(x => x).ToList();
+                var accels = good.Select(r => r.Accel).OrderBy(x => x).ToList();
+                TurnFighterThreshold = turns[turns.Count / 2] * 1.1f;
+                FleetAccel = accels[accels.Count / 2];
+            }
+            foreach (var r in results)
+            {
+                if (!r.Measured) Estimate(r);
+                Derive(r);
+                log?.Invoke($"survey: {r.Name}: {r.Style}. {r.Notes}");
+            }
+            Save(results.Where(r => r.Measured).ToList(), partial);
+            log?.Invoke(string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                "survey: saved {0} measured profiles to {1}{2}; turn-fighter threshold {3:0.0} deg/s, fleet accel {4:0.0} m/s2",
+                results.Count(r => r.Measured), StorePath, partial ? " (merged)" : "", TurnFighterThreshold, FleetAccel));
+        }
+
+        /// <summary>Least-squares fits of the estimator against the measured fleet (only with enough points).</summary>
+        internal static void Fit(List<AirframeProfile> fleet, Action<string> log)
+        {
+            if (fleet.Count < 7)
+            {
+                log?.Invoke($"survey: only {fleet.Count} complete measurements; keeping the default estimator coefficients");
+                return;
+            }
+            var c = _coef;
+            var turn = Solve(fleet.Select(r => new[] { 1f, r.ThrustToWeight, r.WingLoading, r.Vectoring ? 1f : 0f, r.AlphaLimit }).ToList(),
+                             fleet.Select(r => r.SustainedTurn).ToList());
+            if (turn != null)
+            {
+                c.TurnBase = turn[0];
+                c.TurnPerTW = turn[1];
+                c.TurnPerWL = -turn[2];
+                c.TurnVectoring = turn[3];
+                c.TurnPerAlpha = turn[4];
+            }
+            var bleed = Solve(fleet.Select(r => new[] { 1f, r.ThrustToWeight }).ToList(), fleet.Select(r => r.TurnBleed).ToList());
+            if (bleed != null) { c.BleedBase = bleed[0]; c.BleedPerTW = -bleed[1]; }
+            var accel = Solve(fleet.Select(r => new[] { 1f, r.ThrustToWeight }).ToList(), fleet.Select(r => r.Accel).ToList());
+            if (accel != null) { c.AccelDrag = -accel[0]; c.AccelPerTW = accel[1]; }
+            var roll = Solve(fleet.Select(r => new[] { 1f, r.WingLoading }).ToList(), fleet.Select(r => r.RollRate).ToList());
+            if (roll != null) { c.RollBase = roll[0]; c.RollPerWL = -roll[1]; }
+            log?.Invoke(string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                "survey: fitted turn = {0:0.00} + {1:0.00} T/W - {2:0.0000} wingload + {3:0.00} vectoring + {10:0.000} alpha; bleed = {4:0.00} - {5:0.00} T/W; " +
+                "accel = {6:0.00} T/W - {7:0.00}; roll = {8:0} - {9:0.000} wingload",
+                c.TurnBase, c.TurnPerTW, c.TurnPerWL, c.TurnVectoring, c.BleedBase, c.BleedPerTW, c.AccelPerTW, c.AccelDrag, c.RollBase, c.RollPerWL, c.TurnPerAlpha));
+        }
+
+        /// <summary>Ordinary least squares via the normal equations; null if singular.</summary>
+        private static float[] Solve(List<float[]> rows, List<float> y)
+        {
+            if (rows.Count == 0) return null;
+            int n = rows[0].Length;
+            var m = new double[n, n + 1];
+            for (int r = 0; r < rows.Count; r++)
+                for (int i = 0; i < n; i++)
+                {
+                    for (int j = 0; j < n; j++) m[i, j] += rows[r][i] * rows[r][j];
+                    m[i, n] += rows[r][i] * y[r];
+                }
+            for (int i = 0; i < n; i++) m[i, i] += 1e-6; // a touch of ridge so a constant column (no vectoring in fleet) is safe
+            for (int col = 0; col < n; col++)
+            {
+                int pivot = col;
+                for (int r = col + 1; r < n; r++) if (Math.Abs(m[r, col]) > Math.Abs(m[pivot, col])) pivot = r;
+                if (Math.Abs(m[pivot, col]) < 1e-9) return null;
+                for (int j = 0; j <= n; j++) { double tmp = m[col, j]; m[col, j] = m[pivot, j]; m[pivot, j] = tmp; }
+                for (int r = 0; r < n; r++)
+                {
+                    if (r == col) continue;
+                    double f = m[r, col] / m[col, col];
+                    for (int j = 0; j <= n; j++) m[r, j] -= f * m[col, j];
+                }
+            }
+            var x = new float[n];
+            for (int i = 0; i < n; i++) x[i] = (float)(m[i, n] / m[i, i]);
+            return x;
         }
     }
 }

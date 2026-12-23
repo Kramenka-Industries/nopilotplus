@@ -33,3 +33,14 @@ inspect type method="":
     set -euo pipefail
 
     DOTNET_CLI_HOME="${DOTNET_CLI_HOME:-/tmp/nopilotplus-dotnet}" dotnet run --project tools/AssemblyInspector/AssemblyInspector.csproj -p:GameDir="$NUCLEAR_OPTION_GAME" -- "$NUCLEAR_OPTION_GAME/NuclearOption_Data/Managed/Assembly-CSharp.dll" "{{type}}" "{{method}}"
+
+# Run the flight-test survey: launches the game into Free Flight and measures every installed airframe.
+survey only="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    args=(-autoHost -mission "Free Flight" -socket Offline -state SinglePlayer -nppSurvey)
+    if [[ -n "{{only}}" ]]; then
+      args+=(-nppOnly "{{only}}")
+    fi
+    exec "$NUCLEAR_OPTION_GAME/NuclearOption.exe" "${args[@]}"

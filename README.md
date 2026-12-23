@@ -28,6 +28,15 @@ Use `just inspect AIPilotCombatModes` to inspect the installed game assembly; se
 
 The plugin's settings live in `BepInEx/config/ki.nopilotplus.cfg` (also visible in BepInEx Configuration Manager).
 
+## Flight-test survey (optional)
+
+Every airframe's handling numbers (sustained turn, acceleration, roll, low-speed pitch) are estimated from its static
+stats by default. To measure them instead, run `just survey` (or start the game with `-nppSurvey`; `-nppOnly
+"Name,Name"` limits it to matching aircraft and merges into the existing file). The game loads Free Flight, measures
+each installed fixed-wing airframe through `BepInEx/config/NoPilotPlus/airframe-profiles.json` and quits. A full
+survey refits the estimate for unsurveyed aircraft; a filtered one only merges its aircraft. The log and a CSV land
+next to the game executable in `NoPilotPlus-survey/`.
+
 ## Mission profiles
 
 AI aircraft are given a mission profile: `cap`, `sweep`, `intercept`, `escort`, `sead`, `strike`, `cas` or `antiship`

@@ -177,7 +177,7 @@ target autonomy, rejoin/recall.
 Assignment and `missions.txt`; Intercept, CAP, Sweep, Escort, SEAD, Strike, CAS, Anti-Ship, helicopter attack;
 player `UnitCommand` respect.
 
-**Phase 6 — polish and tooling.**
+**Phase 6 — polish and tooling (survey runner done).**
 Live `-nppSurvey` flight-test runner and shipped vanilla survey data, performance pass, multiplayer server/no-mod
 client check, compatibility check with aircraft mods.
 

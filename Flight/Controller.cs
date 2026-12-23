@@ -101,7 +101,7 @@ namespace NoPilotPlus
             // "AoA under 25 deg or fast" left a slow jet past 25 deg AoA with no cap at all, which is how a break at
             // low speed pulled to a stall. Slow jets cannot pull 9 g either: the AoA governor of each manoeuvre and
             // the airframe's own lift bound the real turn, and the cap keeps the request sane meanwhile.
-            if (!postStall)
+            if (!postStall && !Survey.IsSubject(a))
             {
                 float allowed = emergency ? Stress.RushG(a) : Stress.SafeG(a, Settings.AirframeProfiles.Value ? Profiles.For(a) : null);
                 float maxRate = allowed * 9.81f / Mathf.Max(fast, 40f);
