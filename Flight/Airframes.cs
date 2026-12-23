@@ -500,9 +500,6 @@ namespace NoPilotPlus
         internal static void SaveSurvey(List<AirframeProfile> results, bool partial, Action<string> log)
         {
             LoadMeasured();
-            // A full survey refits from the reference defaults: a rejected model must not inherit an older store's
-            // possibly bad fit. A partial survey keeps the store's coefficients (Save preserves them).
-            if (!partial) _coef = new Coefficients();
             foreach (var r in results)
             {
                 if (r.Measured && !Plausible(r, out string why))
@@ -514,13 +511,20 @@ namespace NoPilotPlus
             }
             var good = results.Where(r => r.Measured).ToList();
             string fitSummary = null;
-            if (!partial && good.Count > 0)
+            if (!partial && good.Count >= 7)
             {
-                fitSummary = Fit(good, log);
+                // A full survey with enough valid measurements refits the estimator from the reference defaults (a
+                // rejected model keeps the defaults, never an older store's possibly bad fit) and the fleet thresholds.
+                Fit(good, log);
                 var turns = good.Select(r => r.SustainedTurn).OrderBy(x => x).ToList();
                 var accels = good.Select(r => r.Accel).OrderBy(x => x).ToList();
-                if (turns.Count > 0) TurnFighterThreshold = Median(turns) * 1.1f;
-                if (accels.Count > 0) FleetAccel = Median(accels);
+                TurnFighterThreshold = Median(turns) * 1.1f;
+                FleetAccel = Median(accels);
+                fitSummary = _lastFit;
+            }
+            else if (!partial)
+            {
+                log?.Invoke($"survey: only {good.Count} valid measurements; keeping the existing estimator and fleet thresholds");
             }
             foreach (var r in results)
             {
@@ -528,12 +532,19 @@ namespace NoPilotPlus
                 Derive(r);
                 log?.Invoke($"survey: {r.Name}: {(r.Measured ? r.Style : "NOT MEASURED (" + r.Issue + "); estimated " + r.Style)}. {r.Notes}");
             }
+            if (good.Count == 0)
+            {
+                log?.Invoke("survey: no valid measurements; the store was not changed");
+                return;
+            }
             var failedKeys = results.Where(r => !r.Measured && !string.IsNullOrEmpty(r.Key)).Select(r => r.Key).ToList();
             Save(good, partial, failedKeys, fitSummary);
             log?.Invoke(string.Format(System.Globalization.CultureInfo.InvariantCulture,
                 "survey: saved {0} measured profiles to {1}{2} ({3} not measured); turn-fighter threshold {4:0.0} deg/s, fleet accel {5:0.0} m/s2",
                 good.Count, StorePath, partial ? " (merged)" : "", results.Count - good.Count, TurnFighterThreshold, FleetAccel));
         }
+
+        private static string _lastFit;
 
         private static float Median(List<float> sorted)
         {
@@ -545,18 +556,22 @@ namespace NoPilotPlus
         /// <summary>
         /// Robust least-squares fits of the estimator against the valid measured fleet: each model is fitted with
         /// outlier trimming (residuals beyond 2.5 MAD and a per-model floor are dropped and the fit repeated), and
-        /// adopted only when it explains enough of the fleet (minimum R2) and has plausible signs. Otherwise the
-        /// existing coefficients are kept. Returns a summary for the store and the log.
+        /// adopted only when it explains enough of the fleet (minimum R2) and has plausible signs; otherwise that
+        /// model keeps the reference-default coefficient. Only with enough valid measurements does the fit replace
+        /// <see cref="_coef"/>; otherwise the current coefficients are kept untouched. Returns a summary for the store
+        /// and the log (also kept in <see cref="_lastFit"/>).
         /// </summary>
         internal static string Fit(List<AirframeProfile> fleet, Action<string> log)
         {
             var summary = new System.Text.StringBuilder();
             if (fleet.Count < 7)
             {
+                _lastFit = "n=" + fleet.Count + "; kept existing coefficients (too few valid measurements)";
                 log?.Invoke($"survey: only {fleet.Count} valid measurements; keeping the existing estimator coefficients");
-                return "n=" + fleet.Count + "; kept existing coefficients (too few valid measurements)";
+                return _lastFit;
             }
-            var c = _coef;
+            // Fit into a candidate starting from the reference defaults; adopt it only once a model passed its test.
+            var c = new Coefficients();
             float[] fit;
 
             // Sustained turn: base + T/W + wing loading + vectoring + AoA limit.
@@ -595,13 +610,15 @@ namespace NoPilotPlus
                 string.Format(System.Globalization.CultureInfo.InvariantCulture, "roll = {0:0} + {1:0.00} fbwRoll - {2:0.000} area - {3:0.000} wingload",
                     c.RollBase, c.RollPerFbw, c.RollPerArea, c.RollPerWL));
 
-            return summary.ToString();
+            _coef = c;
+            _lastFit = summary.ToString();
+            return _lastFit;
         }
 
         private static void AppendFit(System.Text.StringBuilder summary, Action<string> log, string name, int n, float r2, float rmse, bool accepted, string formula)
         {
             string line = string.Format(System.Globalization.CultureInfo.InvariantCulture,
-                "{0}: n={1} R2={2:0.00} rmse={3:0.00} {4}: {5}", name, n, r2, rmse, accepted ? "accepted" : "kept previous", formula);
+                "{0}: n={1} R2={2:0.00} rmse={3:0.00} {4}: {5}", name, n, r2, rmse, accepted ? "accepted" : "kept reference default", formula);
             summary.Append(line).Append("; ");
             log?.Invoke("survey: fit " + line);
         }

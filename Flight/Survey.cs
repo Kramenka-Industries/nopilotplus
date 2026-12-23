@@ -16,26 +16,29 @@ namespace NoPilotPlus
 {
     /// <summary>
     /// The flight-test survey (dev tool, launched with -nppSurvey; optional -nppOnly "Name,Name" and -nppOut dir):
-    /// every installed fixed-wing airframe flies alone in a clear test area far from the mission's units, with the
-    /// mod's tactical hooks and the stock AI switched off for it (Api.IsAi excludes the subject; its pilot step,
-    /// pilot state changes and g damage are held off), through the tests under the mod's own rate controller:
+    /// every installed fixed-wing airframe flies alone at 5 km in a clear test area far from the mission's units, in
+    /// the jointed (complex) physics model (SetSimplePhysics is blocked and the LOD hooks held off; the mod's
+    /// tactical hooks and the stock AI are off for it: Api.IsAi excludes the subject, its pilot step, pilot state
+    /// changes and g damage are held), with the engines lit and spooled, through the tests under the mod's own rate
+    /// controller:
     /// 1. accel: level at full throttle from the tested corner speed for 5 s;
     /// 2. turn: from corner speed, banked ~80 deg toward the FBW AoA limit for 8 s at full throttle, never above
     ///    the airframe's own g limit or the structure governor's safe g: sustained and peak turn rate, speed lost
     ///    per second, peak g, highest AoA (a departure aborts and retries the trial);
-    /// 3. roll: full roll command for 3 s from 1.1x corner (capped at 0.9x top speed), bypassing the mod's
+    /// 3. roll: full roll command for 3 s from 1.1x corner (capped at 0.98x top speed), bypassing the mod's
     ///    high-speed roll reduction: peak roll rate;
     /// 4. slow pitch: full pitch-up for 1.5 s at half corner speed: peak pitch rate (post-stall authority).
-    /// A trial that loses, damages or departs the airframe, or has traffic come near, is retried (up to three
-    /// attempts); only complete valid measurements are marked measured and saved. The results are written to
-    /// BepInEx/config/NoPilotPlus/airframe-profiles.json (a full survey refits the estimator and fleet thresholds;
-    /// -nppOnly merges into the store and keeps the fleet-wide numbers) and to a CSV in the output folder. The game
-    /// quits when done.
+    /// Speed resets clear the velocity history so no g spike is read. A trial that loses, damages or departs the
+    /// airframe, or has traffic come near, is retried (up to three attempts); only complete valid measurements are
+    /// marked measured and saved. The survey aborts without touching the store if the mission ends or spawning
+    /// fails repeatedly. The results are written to BepInEx/config/NoPilotPlus/airframe-profiles.json (a full survey
+    /// refits the estimator and fleet thresholds when it has enough valid measurements; -nppOnly merges into the
+    /// store and keeps the fleet-wide numbers) and to a CSV in the output folder. The game quits when done.
     /// </summary>
     internal static class Survey
     {
         private const int Attempts = 3;
-        private const float TestAltitude = 8000f;
+        private const float TestAltitude = 5000f;
         private const float MinAircraftDistance = 15000f; // aircraft/missile this near abort the trial
         private const float MinGroundDistance = 7000f;
 
@@ -52,6 +55,7 @@ namespace NoPilotPlus
         private static float _nextHazardCheck;
         private static int _initialParts;
         private static bool _trialActive;
+        private static int _spawnCounter;
 
         internal static bool IsSubject(Aircraft a) => a != null && a == _subject;
         internal static bool Running => _running;
@@ -82,6 +86,11 @@ namespace NoPilotPlus
             Plugin.Patch("survey: keep the test jet jointed",
                 AccessTools.Method(typeof(Aircraft), "CheckPhysicsLod"),
                 prefix: nameof(PhysicsLodPrefix), owner: typeof(Survey));
+            // CheckRadarAlt (slow update) and SetLocalSim both switch a server AI aircraft to merged simple physics
+            // out of the camera range or when it has no player owner; the test jet must stay in the jointed model.
+            Plugin.Patch("survey: test jet never merges to simple physics",
+                AccessTools.Method(typeof(Aircraft), nameof(Aircraft.SetSimplePhysics)),
+                prefix: nameof(SimplePhysicsPrefix), owner: typeof(Survey));
             Plugin.Patch("survey: pilot step off",
                 AccessTools.Method(typeof(Pilot), nameof(Pilot.Pilot_OnAeroInputsApplied)),
                 prefix: nameof(PilotStepPrefix), owner: typeof(Survey));
@@ -108,6 +117,18 @@ namespace NoPilotPlus
             if (!IsSubject(__instance)) return true;
             try { if (__instance.simplePhysics) __instance.SetComplexPhysics(); }
             catch (Exception ex) { Plugin.Log.LogWarning("survey: could not split the test jet: " + ex.Message); }
+            return false;
+        }
+
+        /// <summary>
+        /// Blocks the switch to the merged single-body physics (called by SetLocalSim and CheckRadarAlt's distance
+        /// check). If the jet was already merged when the subject was marked, it is split again here.
+        /// </summary>
+        private static bool SimplePhysicsPrefix(Aircraft __instance)
+        {
+            if (!IsSubject(__instance)) return true;
+            try { if (__instance.simplePhysics) __instance.SetComplexPhysics(); }
+            catch (Exception ex) { Plugin.Log.LogWarning("survey: could not keep the test jet jointed: " + ex.Message); }
             return false;
         }
 
@@ -190,7 +211,7 @@ namespace NoPilotPlus
             // A survey turns the one-shot config switch off straight away (also on a command-line run) so it cannot
             // run twice, and verifies the file: Config.Save alone did not persist in the field once.
             if (Settings.SurveyRun != null && Settings.SurveyRun.Value) ClearConfigSwitch();
-            else if (!CommandLine) Log("survey: started from command line (out folder below).");
+            else if (CommandLine) Log("survey: started from command line.");
             string outDir = Arg("-nppOut", "");
             if (outDir.Length == 0) outDir = Settings.SurveyOut != null && !string.IsNullOrEmpty(Settings.SurveyOut.Value)
                 ? Settings.SurveyOut.Value : Path.Combine(Paths.GameRootPath, "NoPilotPlus-survey");
@@ -245,6 +266,8 @@ namespace NoPilotPlus
             _running = true;
             Plugin.Instance.StartCoroutine(ControlLoop());
             var results = new List<AirframeProfile>();
+            bool aborted = false;
+            int consecutiveSpawnFailures = 0;
 
             int i = 0;
             foreach (var def in all)
@@ -261,19 +284,34 @@ namespace NoPilotPlus
                 string lastIssue = "not run";
                 for (int attempt = 1; attempt <= Attempts && result == null; attempt++)
                 {
+                    if (!MissionActive)
+                    {
+                        Log("survey: mission ended; aborting the survey (store unchanged).");
+                        aborted = true;
+                        break;
+                    }
                     Vector3 area = SafeSpawnPoint();
                     var pos = new GlobalPosition(
                         area.x + (attempt - 1) * 2500f + (i % 4) * 900f,
                         TestAltitude,
                         area.z - (attempt - 1) * 1800f + (i / 4 % 3) * 900f);
                     var rot = Quaternion.LookRotation(Vector3.forward, Vector3.up);
-                    Aircraft a = Spawn(def, hq, pos, rot, 200f);
+                    Aircraft a = Spawn(def, hq, pos, rot, 200f, out string spawnWhy);
                     if (a == null)
                     {
-                        lastIssue = "spawn failed";
-                        Log($"survey: {def.unitName}: attempt {attempt}: spawn failed");
+                        lastIssue = "spawn failed" + (string.IsNullOrEmpty(spawnWhy) ? "" : ": " + spawnWhy);
+                        Log($"survey: {def.unitName}: attempt {attempt}: {lastIssue}");
+                        consecutiveSpawnFailures++;
+                        if (consecutiveSpawnFailures >= 3)
+                        {
+                            Log("survey: spawning failed three times in a row; aborting the survey (store unchanged).");
+                            aborted = true;
+                            break;
+                        }
+                        yield return null; // do not hammer the spawner within one frame
                         continue;
                     }
+                    consecutiveSpawnFailures = 0;
                     _subject = a;
                     _profile = null;
                     _control = null;
@@ -290,6 +328,7 @@ namespace NoPilotPlus
                         _control = null;
                         Despawn(a);
                         _subject = null;
+                        yield return null;
                         yield return new WaitForSeconds(0.3f);
                         continue;
                     }
@@ -299,15 +338,14 @@ namespace NoPilotPlus
                     var p = Profiles.ReadStatic(a);
                     lastProfile = p;
                     p.Attempts = attempt;
-                    float maxTest = Mathf.Max(80f, p.MaxSpeed * 0.9f);
-                    float corner = Mathf.Clamp(p.CornerSpeed, 60f, maxTest);
+                    float corner = Mathf.Clamp(p.CornerSpeed, 60f, Mathf.Max(80f, p.MaxSpeed * 0.98f));
                     p.CornerTested = corner;
                     _profile = p;
                     _alpha = Mathf.Max(8f, p.AlphaLimit);
                     _prevAoa = 0f;
                     _rollRate = Mathf.Clamp(p.FbwRollRate > 0.5f ? p.FbwRollRate : 5f, 1.5f, 10f);
                     if (_verbose)
-                        Log($"  {p.Name} attempt {attempt}: corner {corner:0} (static {p.CornerSpeed:0}, max {p.MaxSpeed:0}) alpha {_alpha:0.0} g cap {SafeG(a):0.0} roll {_rollRate:0.00} rad/s");
+                        Log($"  {p.Name} attempt {attempt}: corner {corner:0} (static {p.CornerSpeed:0}, max {p.MaxSpeed:0}) alpha {_alpha:0.0} g cap {SafeG(a):0.0} roll {_rollRate:0.00} rad/s simple {a.simplePhysics}");
 
                     _control = Level;
                     _trialActive = true;
@@ -333,8 +371,11 @@ namespace NoPilotPlus
                     Despawn(a);
                     _subject = null;
                     _profile = null;
-                    yield return new WaitForSeconds(0.5f);
+                    yield return null;
+                    yield return null;
+                    yield return new WaitForSeconds(0.3f);
                 }
+                if (aborted) break;
 
                 if (result != null)
                 {
@@ -360,12 +401,20 @@ namespace NoPilotPlus
             _control = null;
             _profile = null;
             _trialActive = false;
+            if (aborted)
+            {
+                Log("survey: aborted; the store and CSV were not written.");
+                yield break;
+            }
             bool partial = only.Length > 0;
             Profiles.SaveSurvey(results, partial, Log);
             try { WriteCsv(Path.Combine(outDir, "airframe-survey.csv"), results); } catch (Exception ex) { Log("survey: csv: " + ex.Message); }
             int okCount = results.Count(r => r.Measured);
             Log($"survey: {okCount} measured, {results.Count - okCount} not measured.");
         }
+
+        private static bool MissionActive =>
+            GameManager.gameState == GameState.SinglePlayer && MissionManager.IsRunning;
 
         // ---- one trial ------------------------------------------------------------------------------
 
@@ -376,14 +425,40 @@ namespace NoPilotPlus
             yield return new WaitForSeconds(0.3f);
             if (!Alive(a, out string why)) { _fail = why; yield break; }
 
+            // Ignition first (a networked spawn lights the engines in OnStartServer; force the field if it did not),
+            // then wait for the engines to spool up: turbines take seconds and report no thrust until they do.
             float t0 = Time.time;
-            while (!a.Ignition && Time.time - t0 < 10f)
+            while (!a.Ignition && Time.time - t0 < 3f)
             {
                 yield return new WaitForFixedUpdate();
                 if (!Alive(a, out why)) { _fail = why; yield break; }
             }
-            if (!a.Ignition) { _fail = "engine did not light"; yield break; }
-            yield return new WaitForSeconds(0.5f);
+            if (!a.Ignition)
+            {
+                a.Ignition = true;
+                Log($"  {p.Name}: ignition was off; set directly.");
+            }
+            if (!PowerPlantUsable(a, out string plantWhy)) { _fail = plantWhy; yield break; }
+
+            float spoolStart = Time.time, lastSpoolLog = 0f;
+            while (Time.time - spoolStart < 20f)
+            {
+                yield return new WaitForFixedUpdate();
+                if (!Alive(a, out why)) { _fail = why; yield break; }
+                if (MinRpmRatio(a) >= 0.85f) break;
+                if (_verbose && Time.time - lastSpoolLog > 2f)
+                {
+                    lastSpoolLog = Time.time;
+                    Log(string.Format(CultureInfo.InvariantCulture, "  {p.Name} spool: rpm {0:P0} {1}", MinRpmRatio(a), Diag(a)));
+                }
+            }
+            float spool = MinRpmRatio(a);
+            if (spool < 0.85f)
+            {
+                _fail = string.Format(CultureInfo.InvariantCulture, "engines did not spool (RPM {0:P0})", spool);
+                yield break;
+            }
+            yield return new WaitForSeconds(0.4f);
             if (!Alive(a, out why)) { _fail = why; yield break; }
 
             yield return PhaseAccel(a, p, corner);
@@ -395,13 +470,56 @@ namespace NoPilotPlus
             yield return PhaseSlowPitch(a, p, corner);
         }
 
+        /// <summary>
+        /// True when the aircraft has a power plant the tests can run on: any thrust or shaft-power capability and
+        /// fuel. (TurbineEngine.GetThrust returns 0 by design; jets report thrust only after they have spooled.)
+        /// </summary>
+        private static bool PowerPlantUsable(Aircraft a, out string why)
+        {
+            why = null;
+            if (a.engines == null || a.engines.Count == 0) { why = "no engines"; return false; }
+            bool capable = false;
+            try { if (a.GetMaxThrust(out float maxThrust) && maxThrust > 1f) capable = true; } catch { }
+            if (!capable)
+                try { if (a.GetMaxPower(out float maxPower) && maxPower > 1f) capable = true; } catch { }
+            for (int i = 0; i < a.engines.Count && !capable; i++)
+            {
+                var e = a.engines[i];
+                if (e == null) continue;
+                try { if (e.GetMaxThrust() > 1f) capable = true; } catch { }
+            }
+            if (!capable) { why = "no engine thrust or power capability"; return false; }
+            float fuel = 1f;
+            try { fuel = a.GetFuelLevel(); } catch { }
+            if (fuel <= 0.02f) { why = "no fuel"; return false; }
+            return true;
+        }
+
+        /// <summary>Lowest RPM ratio across the engines (0-1); the survey waits for every engine to spool to 0.85.</summary>
+        private static float MinRpmRatio(Aircraft a)
+        {
+            if (a.engines == null || a.engines.Count == 0) return 0f;
+            float min = 1f;
+            int n = 0;
+            for (int i = 0; i < a.engines.Count; i++)
+            {
+                var e = a.engines[i];
+                if (e == null) continue;
+                n++;
+                float r;
+                try { r = e.GetRPMRatio(); } catch { r = 0f; }
+                if (float.IsNaN(r) || float.IsInfinity(r)) r = 0f;
+                min = Mathf.Min(min, r);
+            }
+            return n > 0 ? min : 0f;
+        }
+
         private static IEnumerator PhaseAccel(Aircraft a, AirframeProfile p, float corner)
         {
             _control = Level;
             SetSpeed(a, corner);
             yield return new WaitForSeconds(0.6f);
             if (!Alive(a, out string why)) { _fail = why; yield break; }
-            if (TotalThrust(a) <= 1f) { _fail = "no engine thrust"; yield break; }
             float v0 = a.rb.linearVelocity.magnitude;
             float alt0 = a.radarAlt;
             float t0 = Time.time;
@@ -463,7 +581,7 @@ namespace NoPilotPlus
 
         private static IEnumerator PhaseRoll(Aircraft a, AirframeProfile p, float corner)
         {
-            float speed = Mathf.Clamp(corner * 1.1f, 60f, Mathf.Max(80f, p.MaxSpeed * 0.9f));
+            float speed = Mathf.Clamp(corner * 1.1f, 60f, Mathf.Max(80f, p.MaxSpeed * 0.98f));
             _control = Level;
             SetSpeed(a, speed);
             yield return LevelOut(a, 4f);
@@ -547,8 +665,9 @@ namespace NoPilotPlus
                 if (a == null || a.disabled || _control == null) continue;
                 try
                 {
-                    // Structure readings for the trial's own safe-g cap (Stress.SafeG uses the measured joints).
-                    if (!a.simplePhysics) Stress.Measure(a);
+                    // Structure readings for the trial's own safe-g cap (Stress.SafeG uses the measured joints). Skip
+                    // impossible spikes from the speed resets so the governor's break estimate stays real.
+                    if (!a.simplePhysics && a.gForce < 30f) Stress.Measure(a);
                     var (omega, throttle) = _control(a);
                     Controller.ApplyRates(a, omega, throttle, 1f);
                 }
@@ -793,6 +912,21 @@ namespace NoPilotPlus
                 rb.linearVelocity = f * speed;
                 rb.angularVelocity = Vector3.zero;
             }
+            // The reset is one instant velocity change: clear the previous-sample history so the next frame does not
+            // compute a huge g-force from it (that spiked the structure governor's readings and, in simple physics,
+            // fed a false g load into the airframe).
+            a.velocityPrev = Vector3.zero;
+            a.accel = Vector3.zero;
+            a.gForce = 0f;
+            if (a.pilots != null)
+                for (int i = 0; i < a.pilots.Length; i++)
+                {
+                    var pilot = a.pilots[i];
+                    if (pilot == null) continue;
+                    pilot.velocityPrev = Vector3.zero;
+                    pilot.accel = Vector3.zero;
+                    pilot.gForce = 0f;
+                }
         }
 
         private static void ForceComplex(Aircraft a)
@@ -801,24 +935,31 @@ namespace NoPilotPlus
             catch (Exception ex) { Plugin.Log.LogWarning("survey: could not split the test jet: " + ex.Message); }
         }
 
-        private static Aircraft Spawn(AircraftDefinition def, FactionHQ hq, GlobalPosition pos, Quaternion rot, float speed)
+        private static Aircraft Spawn(AircraftDefinition def, FactionHQ hq, GlobalPosition pos, Quaternion rot, float speed, out string why)
         {
+            why = null;
             try
             {
                 var spawner = NetworkSceneSingleton<Spawner>.i;
-                if (spawner == null) return null;
-                return spawner.SpawnAircraft(null, def.unitPrefab, null, 1f, default(LiveryKey), pos, rot, rot * Vector3.forward * speed,
-                    null, hq, "npp-survey", 1f, 0.5f);
+                if (spawner == null) { why = "spawner missing"; return null; }
+                // Every trial needs its own unit name: a duplicate name confuses the unit registry and the game.
+                string name = "npp-survey-" + (++_spawnCounter);
+                Aircraft a = spawner.SpawnAircraft(null, def.unitPrefab, null, 1f, default(LiveryKey), pos, rot, rot * Vector3.forward * speed,
+                    null, hq, name, 1f, 0.5f);
+                if (a == null) { why = "the spawner returned no aircraft"; return null; }
+                return a;
             }
             catch (Exception ex)
             {
-                Plugin.Log.LogWarning($"survey: spawn of {def.unitName} failed: {ex.Message}");
+                why = ex.GetType().Name + ": " + ex.Message;
+                Plugin.Log.LogWarning($"survey: spawn of {def.unitName} failed: {why}");
                 return null;
             }
         }
 
         private static void Despawn(Aircraft a)
         {
+            if (a == null) return;
             try
             {
                 var objects = NetworkManagerNuclearOption.i != null ? NetworkManagerNuclearOption.i.ServerObjectManager : null;

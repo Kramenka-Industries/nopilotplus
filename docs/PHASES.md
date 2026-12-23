@@ -336,19 +336,24 @@ NoCampaign side: `Source/Commander/NoCampaignApi.cs` (public, versioned, read-on
   `-nppNoQuit`; command line wins over config): waits for a single-player mission (`GameState.SinglePlayer` and
   `MissionManager.IsRunning`), parks the camera far above the map (`CameraBaseState` subclass), and for each
   installed fixed-wing airframe (no placeholder "?" definitions, no helicopters): spawns it via `Spawner.SpawnAircraft`
-  in a clear 8 km-high test area chosen far from every mission unit, keeps it in the game's jointed physics
-  (`CheckPhysicsLod` prefix forces complex and blocks the switch), switches the mod and stock AI off for it
-  (`Api.IsAi` excludes the subject; `AutopilotPlane.AutoAim`, `Pilot.Pilot_OnAeroInputsApplied`, pilot g damage and
-  pilot state changes are held off) and flies it with the mod's own rate controller. Each trial is capped by the
-  airframe's own g limit and the structure governor (`Survey.SafeG`, with joint readings taken each step), has a
+  under a unique name at 5 km in a clear test area chosen far from every mission unit, keeps it in the game's
+  jointed physics (the `CheckPhysicsLod` prefix and a `SetSimplePhysics` prefix block both the LOD switch and the
+  `CheckRadarAlt`/`SetLocalSim` path that merges a server AI aircraft into single-body physics), switches the mod
+  and stock AI off for it (`Api.IsAi` excludes the subject; `AutopilotPlane.AutoAim`,
+  `Pilot.Pilot_OnAeroInputsApplied`, pilot g damage and pilot state changes are held off), waits for ignition and
+  for every engine's RPM ratio to reach 0.85 (turbines take seconds to spool; `TurbineEngine.GetThrust` is 0 by
+  design) and flies it with the mod's own rate controller. Each trial is capped by the airframe's own g limit and
+  the structure governor (`Survey.SafeG`, with joint readings taken each step and reset spikes skipped), has a
   hard AoA limiter, is aborted on damage, departure, loss or nearby traffic and retried up to three times at a new
-  safe point: acceleration from the tested corner speed (clamped below top speed), sustained and peak turn, turn
-  bleed, peak g, highest AoA, peak roll rate (3 s with the high-speed roll reduction bypassed) and low-speed pitch
-  authority. Speed resets move every part's rigidbody so no joint is loaded; peak readings ignore the first 0.5 s.
-  `Profiles.Plausible` rejects implausible trials before loading, fitting or saving; `Profiles.SaveSurvey` keeps an
-  existing good store entry for a failed airframe, estimates unmeasured types, derives tactics for all, robustly
-  refits the estimator coefficients (outlier trimming, R²/sign gating, fit summary stored in the JSON) and the
-  fleet thresholds from valid measurements only (full survey only; `-nppOnly` merges and keeps them), writes
+  safe point; the survey aborts without touching the store if the mission ends or spawning fails three times in a
+  row: acceleration from the tested corner speed (clamped to 0.98x top speed), sustained and peak turn, turn bleed,
+  peak g, highest AoA, peak roll rate (3 s with the high-speed roll reduction bypassed) and low-speed pitch
+  authority. Speed resets move every part's rigidbody together and clear the velocity history (no g spike); peak
+  readings ignore the first 0.5 s. `Profiles.Plausible` rejects implausible trials before loading, fitting or
+  saving; `Profiles.SaveSurvey` writes nothing with no valid measurements, keeps an existing good store entry for
+  a failed airframe, estimates unmeasured types, derives tactics for all, and only with at least 7 valid
+  measurements refits the estimator (from the reference defaults, outlier-trimmed, R²/sign gated, fit summary stored
+  in the JSON) and the fleet thresholds (`-nppOnly` merges and keeps them), writes
   `BepInEx/config/NoPilotPlus/airframe-profiles.json` and a CSV (`airframe-survey.csv`, with status/attempts/test
   conditions) plus `survey.log` in the output folder (`NoPilotPlus-survey` under the game root by default), and the
   game quits.
