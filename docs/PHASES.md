@@ -331,20 +331,27 @@ NoCampaign side: `Source/Commander/NoCampaignApi.cs` (public, versioned, read-on
   wrapped in one try/catch so a fault cannot throw out of a Harmony postfix every physics step (Harmony would log it
   every time, and BepInEx writes the log synchronously).
 - `Flight/Survey.cs` — the flight-test survey runner, started either by the `[Survey] RunOnNextMission` config
-  toggle (auto-clears itself and saves the config before running; `Only`, `OutputFolder`, `NoQuit` settings) or from
-  the command line with `-nppSurvey` (optional `-nppOnly "Name,Name"`, `-nppOut <dir>`, `-nppNoQuit`; command line
-  wins over config): waits for a single-player mission (`GameState.SinglePlayer` and
+  toggle (auto-clears itself, verifies the file and saves the config before running; `Only`, `OutputFolder`, `NoQuit`
+  settings) or from the command line with `-nppSurvey` (optional `-nppOnly "Name,Name"`, `-nppOut <dir>`,
+  `-nppNoQuit`; command line wins over config): waits for a single-player mission (`GameState.SinglePlayer` and
   `MissionManager.IsRunning`), parks the camera far above the map (`CameraBaseState` subclass), and for each
   installed fixed-wing airframe (no placeholder "?" definitions, no helicopters): spawns it via `Spawner.SpawnAircraft`
-  at 5 km, 39 km from the camera, keeps it in the game's jointed physics (`CheckPhysicsLod` prefix forces complex and
-  blocks the switch), switches the AI off (`AutopilotPlane.AutoAim` prefix and `Pilot.Pilot_OnAeroInputsApplied`
-  prefix) and flies it with the mod's own rate controller (the safe-g cap is skipped for the test jet), measuring
-  acceleration, sustained and peak turn at the FBW AoA limit, turn bleed, peak g, highest AoA (departs), peak roll
-  rate and low-speed pitch authority. Speed resets move every part's rigidbody so no joint is loaded; peak readings
-  ignore the first 0.5 s. `Profiles.SaveSurvey` then estimates unmeasured types, derives tactics for all, refits the
-  estimator coefficients and the fleet thresholds (full survey only; `-nppOnly` merges and keeps them), writes
-  `BepInEx/config/NoPilotPlus/airframe-profiles.json` and a CSV (`airframe-survey.csv`) plus `survey.log` in the
-  output folder (`NoPilotPlus-survey` under the game root by default), and the game quits.
+  in a clear 8 km-high test area chosen far from every mission unit, keeps it in the game's jointed physics
+  (`CheckPhysicsLod` prefix forces complex and blocks the switch), switches the mod and stock AI off for it
+  (`Api.IsAi` excludes the subject; `AutopilotPlane.AutoAim`, `Pilot.Pilot_OnAeroInputsApplied`, pilot g damage and
+  pilot state changes are held off) and flies it with the mod's own rate controller. Each trial is capped by the
+  airframe's own g limit and the structure governor (`Survey.SafeG`, with joint readings taken each step), has a
+  hard AoA limiter, is aborted on damage, departure, loss or nearby traffic and retried up to three times at a new
+  safe point: acceleration from the tested corner speed (clamped below top speed), sustained and peak turn, turn
+  bleed, peak g, highest AoA, peak roll rate (3 s with the high-speed roll reduction bypassed) and low-speed pitch
+  authority. Speed resets move every part's rigidbody so no joint is loaded; peak readings ignore the first 0.5 s.
+  `Profiles.Plausible` rejects implausible trials before loading, fitting or saving; `Profiles.SaveSurvey` keeps an
+  existing good store entry for a failed airframe, estimates unmeasured types, derives tactics for all, robustly
+  refits the estimator coefficients (outlier trimming, R²/sign gating, fit summary stored in the JSON) and the
+  fleet thresholds from valid measurements only (full survey only; `-nppOnly` merges and keeps them), writes
+  `BepInEx/config/NoPilotPlus/airframe-profiles.json` and a CSV (`airframe-survey.csv`, with status/attempts/test
+  conditions) plus `survey.log` in the output folder (`NoPilotPlus-survey` under the game root by default), and the
+  game quits.
 - `just survey [only]` — launches the game into Free Flight with the survey flags.
 - `Profiles` (Phase 1) already loads the store: a surveyed airframe uses its measured numbers instead of the
   estimates, and anything not surveyed keeps working on the estimator.

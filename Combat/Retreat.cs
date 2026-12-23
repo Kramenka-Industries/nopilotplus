@@ -47,7 +47,7 @@ namespace NoPilotPlus
             {
                 if (__instance == null || !(state is AIPilotLandingState)) return true;
                 var a = __instance.aircraft;
-                if (!Settings.Enabled.Value || a == null) return true;
+                if (!Settings.Enabled.Value || a == null || Survey.IsSubject(a)) return true;
                 if (IsRetreating(a)) return false;
                 // A skilled station profile (CAP, sweep) with fuel and ammunition stays on station instead of landing.
                 if (Settings.Missions.Value && MissionProfiles.KeepsStation(a)) return false;

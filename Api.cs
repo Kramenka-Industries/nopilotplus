@@ -75,8 +75,11 @@ namespace NoPilotPlus
 
         // ---- Aircraft identity and state -------------------------------------------------------------
 
-        /// <summary>Server-side AI aircraft: no human player attached. The only aircraft the mod may steer.</summary>
-        internal static bool IsAi(Aircraft a) => a != null && a.IsServer && a.Player == null && !a.disabled;
+        /// <summary>
+        /// Server-side AI aircraft: no human player attached. The only aircraft the mod may steer. A flight-test
+        /// survey subject is excluded: the survey flies it directly and no tactical module may touch it.
+        /// </summary>
+        internal static bool IsAi(Aircraft a) => a != null && a.IsServer && a.Player == null && !a.disabled && !Survey.IsSubject(a);
 
         /// <summary>Fixed-wing: anything without the helicopter control filter.</summary>
         internal static bool IsFixedWing(Aircraft a)

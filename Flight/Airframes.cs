@@ -30,6 +30,15 @@ namespace NoPilotPlus
         public float SustainedTurn, PeakTurn, TurnBleed, Accel, RollRate, SlowPitch, PeakG, MaxTurnAoA;
         public bool Departs;
 
+        /// <summary>Speed the survey actually used for the corner-speed tests (0 for profiles written before it was recorded).</summary>
+        public float CornerTested;
+
+        /// <summary>Why a survey attempt was rejected (kept out of the store and reported in the survey CSV).</summary>
+        [JsonIgnore] public string Issue;
+
+        /// <summary>Attempts the survey needed (reported only).</summary>
+        [JsonIgnore] public int Attempts;
+
         // True once the aircraft's weapon stations were populated when the profile was read (not stored in the survey)
         public bool WeaponsKnown;
 
@@ -52,6 +61,7 @@ namespace NoPilotPlus
         private sealed class Store
         {
             public string Note, Surveyed;
+            public string Fit;
             public float TurnFighterThreshold, FleetAccel;
             public Coefficients Coefficients;
             public List<AirframeProfile> Airframes;
@@ -62,7 +72,10 @@ namespace NoPilotPlus
             public float TurnBase = 13.60f, TurnPerTW = 0.13f, TurnPerWL = 0.0350f, TurnPerAlpha = 0.213f, TurnVectoring = 0.20f;
             public float BleedBase = 3.24f, BleedPerTW = 1.52f;
             public float AccelPerTW = 4.78f, AccelDrag = 0.87f;
+            // Roll: the legacy fit used wing loading only. The area/fly-by-wire terms are zero until a survey fit
+            // adopts them, so old stores keep their existing formula.
             public float RollBase = 230f, RollPerWL = 0.564f;
+            public float RollPerFbw, RollPerArea;
         }
 
         private static readonly Dictionary<string, AirframeProfile> Cache = new Dictionary<string, AirframeProfile>(StringComparer.OrdinalIgnoreCase);
@@ -106,7 +119,7 @@ namespace NoPilotPlus
             }
             var p = ReadStatic(a);
             LoadMeasured();
-            if (_measured != null && _measured.TryGetValue(key, out var m) && m != null && m.Measured)
+            if (_measured != null && _measured.TryGetValue(key, out var m) && m != null && m.Measured && Plausible(m, out _))
             {
                 p.Measured = true;
                 p.SustainedTurn = m.SustainedTurn;
@@ -118,6 +131,7 @@ namespace NoPilotPlus
                 p.PeakG = m.PeakG;
                 p.MaxTurnAoA = m.MaxTurnAoA;
                 p.Departs = m.Departs;
+                p.CornerTested = m.CornerTested;
                 if (!string.IsNullOrEmpty(m.HandSet))
                 {
                     p.HandSet = m.HandSet;
@@ -268,7 +282,9 @@ namespace NoPilotPlus
             p.PeakTurn = p.SustainedTurn * 1.35f;
             p.TurnBleed = Mathf.Clamp(c.BleedBase - c.BleedPerTW * tw, -5f, 25f);
             p.Accel = Mathf.Clamp(c.AccelPerTW * tw - c.AccelDrag, -3f, 20f);
-            p.RollRate = Mathf.Clamp(c.RollBase - c.RollPerWL * wl, 60f, 300f);
+            float area = p.WingArea > 0f ? p.WingArea : 50f;
+            float fbwRoll = p.FbwRollRate > 0.5f ? p.FbwRollRate : 6f;
+            p.RollRate = Mathf.Clamp(c.RollBase + c.RollPerFbw * fbwRoll - c.RollPerArea * area - c.RollPerWL * wl, 15f, 320f);
             p.SlowPitch = p.Vectoring ? 100f : Mathf.Clamp(15f + 30f * tw, 20f, 60f);
             p.PeakG = Mathf.Min(p.GLimit * 1.4f, 14f);
         }
@@ -377,7 +393,16 @@ namespace NoPilotPlus
                 if (file.Airframes != null)
                 {
                     foreach (var p in file.Airframes)
-                        if (p != null && !string.IsNullOrEmpty(p.Key)) _measured[p.Key] = p;
+                    {
+                        if (p == null || string.IsNullOrEmpty(p.Key)) continue;
+                        if (!p.Measured) continue;
+                        if (!Plausible(p, out string why))
+                        {
+                            Plugin.Log.LogWarning($"Airframe profiles: ignoring implausible measured profile {p.Name} ({p.Key}): {why}.");
+                            continue;
+                        }
+                        _measured[p.Key] = p;
+                    }
                 }
                 if (file.TurnFighterThreshold > 0f) TurnFighterThreshold = file.TurnFighterThreshold;
                 if (file.FleetAccel > 0f) FleetAccel = file.FleetAccel;
@@ -390,27 +415,75 @@ namespace NoPilotPlus
             }
         }
 
-        /// <summary>Writes a measured survey, replacing the store or merging into it (partial surveys keep the rest).</summary>
-        internal static void Save(List<AirframeProfile> measured, bool merge)
+        /// <summary>
+        /// A measured profile must be physically usable before it is loaded, fitted or saved: the survey's failed
+        /// trials and a corrupt or damaged run must never become a pilot's flight model. Departures and implausible
+        /// accelerations, turn rates, roll rates or loads are rejected here.
+        /// </summary>
+        internal static bool Plausible(AirframeProfile p, out string why)
+        {
+            why = null;
+            if (p == null) { why = "no profile"; return false; }
+            if (p.Mass <= 0f || p.Thrust <= 0f || p.WingArea <= 0f) { why = "missing static stats (mass/thrust/wing area)"; return false; }
+            if (p.CornerSpeed < 60f || p.MaxSpeed < 40f) { why = "corner/top speed missing"; return false; }
+            if (!Finite(p.SustainedTurn) || !Finite(p.PeakTurn) || !Finite(p.TurnBleed) || !Finite(p.Accel) ||
+                !Finite(p.RollRate) || !Finite(p.SlowPitch) || !Finite(p.PeakG) || !Finite(p.MaxTurnAoA))
+            {
+                why = "non-finite measurement";
+                return false;
+            }
+            if (p.CornerTested > 0f && p.MaxSpeed > 0f && p.CornerTested > p.MaxSpeed * 1.01f) { why = $"tested at {p.CornerTested:0} m/s above max speed {p.MaxSpeed:0}"; return false; }
+            if (p.SustainedTurn < 1f || p.SustainedTurn > 40f) { why = $"sustained turn {p.SustainedTurn:0.0} deg/s out of range"; return false; }
+            if (p.PeakTurn < p.SustainedTurn * 0.85f || p.PeakTurn > 60f) { why = $"peak turn {p.PeakTurn:0.0} deg/s inconsistent with sustained {p.SustainedTurn:0.0}"; return false; }
+            if (p.TurnBleed < -12f || p.TurnBleed > 30f) { why = $"turn bleed {p.TurnBleed:0.0} m/s2 out of range"; return false; }
+            if (p.Accel < -6f || p.Accel > 25f) { why = $"accel {p.Accel:0.0} m/s2 implausible"; return false; }
+            if (p.RollRate < 1f || p.RollRate > 400f) { why = $"roll rate {p.RollRate:0} deg/s out of range"; return false; }
+            if (p.SlowPitch < 0f || p.SlowPitch > 300f) { why = $"slow pitch {p.SlowPitch:0} deg/s out of range"; return false; }
+            if (p.Departs) { why = $"departed in the turn (AoA {p.MaxTurnAoA:0} vs limit {p.AlphaLimit:0})"; return false; }
+            if (p.MaxTurnAoA > p.AlphaLimit + 15f) { why = $"AoA {p.MaxTurnAoA:0} ran past the limit {p.AlphaLimit:0}"; return false; }
+            float gcap = p.GLimit > 1f ? p.GLimit : 9f;
+            if (p.FbwGLimit > 1f) gcap = Mathf.Min(gcap, p.FbwGLimit);
+            if (p.PeakG > gcap * 1.5f + 0.5f) { why = $"peak g {p.PeakG:0.0} above the airframe limit {gcap:0.0}"; return false; }
+            if (p.PeakG < 0.3f) { why = "no positive g measured"; return false; }
+            return true;
+        }
+
+        private static bool Finite(float v) => !float.IsNaN(v) && !float.IsInfinity(v);
+
+        /// <summary>
+        /// Writes a measured survey: a full survey replaces the store but keeps an existing good entry for any
+        /// airframe that was attempted and failed this time; a partial survey merges into the store.
+        /// </summary>
+        internal static void Save(List<AirframeProfile> measured, bool merge, IEnumerable<string> keepKeys = null, string fit = null)
         {
             string path = StorePath;
             Directory.CreateDirectory(Path.GetDirectoryName(path) ?? Paths.ConfigPath);
             var all = new List<AirframeProfile>(measured ?? new List<AirframeProfile>());
             Store old = null;
-            if (merge && File.Exists(path))
+            if (File.Exists(path))
             {
                 try { old = JsonConvert.DeserializeObject<Store>(File.ReadAllText(path)); }
                 catch { old = null; }
-                if (old?.Airframes != null)
-                    all.AddRange(old.Airframes.Where(o => o != null && all.All(m => !string.Equals(m.Key, o.Key, StringComparison.OrdinalIgnoreCase))));
+            }
+            if (old?.Airframes != null)
+            {
+                var keep = keepKeys != null ? new HashSet<string>(keepKeys, StringComparer.OrdinalIgnoreCase) : null;
+                foreach (var o in old.Airframes)
+                {
+                    if (o == null || string.IsNullOrEmpty(o.Key)) continue;
+                    if (all.Any(m => string.Equals(m.Key, o.Key, StringComparison.OrdinalIgnoreCase))) continue;
+                    if (merge || (keep != null && keep.Contains(o.Key) && o.Measured && Plausible(o, out _)))
+                        all.Add(o);
+                }
             }
             var store = new Store
             {
                 Note = "Measured by No Pilot Plus's flight-test survey. A pilot flies any airframe listed here from these numbers; anything else is estimated from its stats with the coefficients below.",
                 Surveyed = DateTime.Now.ToString("yyyy-MM-dd HH:mm"),
-                TurnFighterThreshold = old != null && old.TurnFighterThreshold > 0f ? old.TurnFighterThreshold : TurnFighterThreshold,
-                FleetAccel = old != null && old.FleetAccel > 0f ? old.FleetAccel : FleetAccel,
-                Coefficients = old?.Coefficients ?? _coef,
+                Fit = fit ?? (old != null ? old.Fit : null),
+                TurnFighterThreshold = merge && old != null && old.TurnFighterThreshold > 0f ? old.TurnFighterThreshold : TurnFighterThreshold,
+                FleetAccel = merge && old != null && old.FleetAccel > 0f ? old.FleetAccel : FleetAccel,
+                Coefficients = merge && old?.Coefficients != null ? old.Coefficients : _coef,
                 Airframes = all.OrderBy(p => p.Name).ToList(),
             };
             File.WriteAllText(path, JsonConvert.SerializeObject(store, Formatting.Indented));
@@ -420,62 +493,173 @@ namespace NoPilotPlus
         // ---- survey results -----------------------------------------------------------------------
 
         /// <summary>
-        /// Stores the results of a flight-test survey: estimates any unmeasured airframe, derives tactics for all,
-        /// refits the estimator and fleet thresholds from a complete survey (a partial one keeps the existing fit),
-        /// and writes the measured profiles (merged when partial).
+        /// Stores the results of a flight-test survey: rejects and reports implausible trials, estimates any
+        /// unmeasured airframe, derives tactics for all, refits the estimator and fleet thresholds from a complete
+        /// survey's valid measurements only (a partial one keeps the existing fit), and writes the measured profiles.
         /// </summary>
         internal static void SaveSurvey(List<AirframeProfile> results, bool partial, Action<string> log)
         {
-            var good = results.Where(r => r.Measured && r.Mass > 0f && r.Thrust > 0f && r.WingArea > 0f && r.CornerSpeed >= 60f).ToList();
+            LoadMeasured();
+            // A full survey refits from the reference defaults: a rejected model must not inherit an older store's
+            // possibly bad fit. A partial survey keeps the store's coefficients (Save preserves them).
+            if (!partial) _coef = new Coefficients();
+            foreach (var r in results)
+            {
+                if (r.Measured && !Plausible(r, out string why))
+                {
+                    r.Measured = false;
+                    r.Issue = (string.IsNullOrEmpty(r.Issue) ? "" : r.Issue + "; ") + "rejected: " + why;
+                    log?.Invoke($"survey: {r.Name}: measured result rejected: {why}");
+                }
+            }
+            var good = results.Where(r => r.Measured).ToList();
+            string fitSummary = null;
             if (!partial && good.Count > 0)
             {
-                Fit(good, log);
+                fitSummary = Fit(good, log);
                 var turns = good.Select(r => r.SustainedTurn).OrderBy(x => x).ToList();
                 var accels = good.Select(r => r.Accel).OrderBy(x => x).ToList();
-                TurnFighterThreshold = turns[turns.Count / 2] * 1.1f;
-                FleetAccel = accels[accels.Count / 2];
+                if (turns.Count > 0) TurnFighterThreshold = Median(turns) * 1.1f;
+                if (accels.Count > 0) FleetAccel = Median(accels);
             }
             foreach (var r in results)
             {
                 if (!r.Measured) Estimate(r);
                 Derive(r);
-                log?.Invoke($"survey: {r.Name}: {r.Style}. {r.Notes}");
+                log?.Invoke($"survey: {r.Name}: {(r.Measured ? r.Style : "NOT MEASURED (" + r.Issue + "); estimated " + r.Style)}. {r.Notes}");
             }
-            Save(results.Where(r => r.Measured).ToList(), partial);
+            var failedKeys = results.Where(r => !r.Measured && !string.IsNullOrEmpty(r.Key)).Select(r => r.Key).ToList();
+            Save(good, partial, failedKeys, fitSummary);
             log?.Invoke(string.Format(System.Globalization.CultureInfo.InvariantCulture,
-                "survey: saved {0} measured profiles to {1}{2}; turn-fighter threshold {3:0.0} deg/s, fleet accel {4:0.0} m/s2",
-                results.Count(r => r.Measured), StorePath, partial ? " (merged)" : "", TurnFighterThreshold, FleetAccel));
+                "survey: saved {0} measured profiles to {1}{2} ({3} not measured); turn-fighter threshold {4:0.0} deg/s, fleet accel {5:0.0} m/s2",
+                good.Count, StorePath, partial ? " (merged)" : "", results.Count - good.Count, TurnFighterThreshold, FleetAccel));
         }
 
-        /// <summary>Least-squares fits of the estimator against the measured fleet (only with enough points).</summary>
-        internal static void Fit(List<AirframeProfile> fleet, Action<string> log)
+        private static float Median(List<float> sorted)
         {
+            if (sorted == null || sorted.Count == 0) return 0f;
+            int n = sorted.Count;
+            return n % 2 == 1 ? sorted[n / 2] : 0.5f * (sorted[n / 2 - 1] + sorted[n / 2]);
+        }
+
+        /// <summary>
+        /// Robust least-squares fits of the estimator against the valid measured fleet: each model is fitted with
+        /// outlier trimming (residuals beyond 2.5 MAD and a per-model floor are dropped and the fit repeated), and
+        /// adopted only when it explains enough of the fleet (minimum R2) and has plausible signs. Otherwise the
+        /// existing coefficients are kept. Returns a summary for the store and the log.
+        /// </summary>
+        internal static string Fit(List<AirframeProfile> fleet, Action<string> log)
+        {
+            var summary = new System.Text.StringBuilder();
             if (fleet.Count < 7)
             {
-                log?.Invoke($"survey: only {fleet.Count} complete measurements; keeping the default estimator coefficients");
-                return;
+                log?.Invoke($"survey: only {fleet.Count} valid measurements; keeping the existing estimator coefficients");
+                return "n=" + fleet.Count + "; kept existing coefficients (too few valid measurements)";
             }
             var c = _coef;
-            var turn = Solve(fleet.Select(r => new[] { 1f, r.ThrustToWeight, r.WingLoading, r.Vectoring ? 1f : 0f, r.AlphaLimit }).ToList(),
-                             fleet.Select(r => r.SustainedTurn).ToList());
-            if (turn != null)
+            float[] fit;
+
+            // Sustained turn: base + T/W + wing loading + vectoring + AoA limit.
+            fit = RobustSolve(fleet, r => new[] { 1f, r.ThrustToWeight, r.WingLoading, r.Vectoring ? 1f : 0f, r.AlphaLimit }, r => r.SustainedTurn, 1.5f, out float r2, out float rmse, out int n);
+            bool ok = fit != null && r2 >= 0.20f && n >= 7 && fit[4] > 0.05f && fit[1] > -0.1f;
+            if (ok)
             {
-                c.TurnBase = turn[0];
-                c.TurnPerTW = turn[1];
-                c.TurnPerWL = -turn[2];
-                c.TurnVectoring = turn[3];
-                c.TurnPerAlpha = turn[4];
+                c.TurnBase = fit[0]; c.TurnPerTW = fit[1]; c.TurnPerWL = -fit[2]; c.TurnVectoring = fit[3]; c.TurnPerAlpha = fit[4];
             }
-            var bleed = Solve(fleet.Select(r => new[] { 1f, r.ThrustToWeight }).ToList(), fleet.Select(r => r.TurnBleed).ToList());
-            if (bleed != null) { c.BleedBase = bleed[0]; c.BleedPerTW = -bleed[1]; }
-            var accel = Solve(fleet.Select(r => new[] { 1f, r.ThrustToWeight }).ToList(), fleet.Select(r => r.Accel).ToList());
-            if (accel != null) { c.AccelDrag = -accel[0]; c.AccelPerTW = accel[1]; }
-            var roll = Solve(fleet.Select(r => new[] { 1f, r.WingLoading }).ToList(), fleet.Select(r => r.RollRate).ToList());
-            if (roll != null) { c.RollBase = roll[0]; c.RollPerWL = -roll[1]; }
-            log?.Invoke(string.Format(System.Globalization.CultureInfo.InvariantCulture,
-                "survey: fitted turn = {0:0.00} + {1:0.00} T/W - {2:0.0000} wingload + {3:0.00} vectoring + {10:0.000} alpha; bleed = {4:0.00} - {5:0.00} T/W; " +
-                "accel = {6:0.00} T/W - {7:0.00}; roll = {8:0} - {9:0.000} wingload",
-                c.TurnBase, c.TurnPerTW, c.TurnPerWL, c.TurnVectoring, c.BleedBase, c.BleedPerTW, c.AccelPerTW, c.AccelDrag, c.RollBase, c.RollPerWL, c.TurnPerAlpha));
+            AppendFit(summary, log, "turn", n, r2, rmse, ok,
+                string.Format(System.Globalization.CultureInfo.InvariantCulture, "turn = {0:0.00} + {1:0.00} T/W - {2:0.0000} wingload + {3:0.00} vectoring + {4:0.000} alpha",
+                    c.TurnBase, c.TurnPerTW, c.TurnPerWL, c.TurnVectoring, c.TurnPerAlpha));
+
+            // Turn bleed: base - T/W.
+            fit = RobustSolve(fleet, r => new[] { 1f, r.ThrustToWeight }, r => r.TurnBleed, 2.0f, out r2, out rmse, out n);
+            ok = fit != null && r2 >= 0.20f && n >= 7 && -fit[1] >= 0f;
+            if (ok) { c.BleedBase = fit[0]; c.BleedPerTW = -fit[1]; }
+            AppendFit(summary, log, "bleed", n, r2, rmse, ok,
+                string.Format(System.Globalization.CultureInfo.InvariantCulture, "bleed = {0:0.00} - {1:0.00} T/W", c.BleedBase, c.BleedPerTW));
+
+            // Level acceleration: T/W - drag.
+            fit = RobustSolve(fleet, r => new[] { 1f, r.ThrustToWeight }, r => r.Accel, 1.5f, out r2, out rmse, out n);
+            ok = fit != null && r2 >= 0.25f && n >= 7 && fit[1] > 0.2f;
+            if (ok) { c.AccelDrag = -fit[0]; c.AccelPerTW = fit[1]; }
+            AppendFit(summary, log, "accel", n, r2, rmse, ok,
+                string.Format(System.Globalization.CultureInfo.InvariantCulture, "accel = {0:0.00} T/W - {1:0.00}", c.AccelPerTW, c.AccelDrag));
+
+            // Roll rate: fly-by-wire roll limit and wing area explain the fleet far better than wing loading alone.
+            fit = RobustSolve(fleet, r => new[] { 1f, r.FbwRollRate, r.WingArea }, r => r.RollRate, 40f, out r2, out rmse, out n);
+            ok = fit != null && r2 >= 0.25f && n >= 7 && fit[1] > 0f && fit[2] < 0f;
+            if (ok)
+            {
+                c.RollBase = fit[0]; c.RollPerFbw = fit[1]; c.RollPerArea = -fit[2]; c.RollPerWL = 0f;
+            }
+            AppendFit(summary, log, "roll", n, r2, rmse, ok,
+                string.Format(System.Globalization.CultureInfo.InvariantCulture, "roll = {0:0} + {1:0.00} fbwRoll - {2:0.000} area - {3:0.000} wingload",
+                    c.RollBase, c.RollPerFbw, c.RollPerArea, c.RollPerWL));
+
+            return summary.ToString();
+        }
+
+        private static void AppendFit(System.Text.StringBuilder summary, Action<string> log, string name, int n, float r2, float rmse, bool accepted, string formula)
+        {
+            string line = string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                "{0}: n={1} R2={2:0.00} rmse={3:0.00} {4}: {5}", name, n, r2, rmse, accepted ? "accepted" : "kept previous", formula);
+            summary.Append(line).Append("; ");
+            log?.Invoke("survey: fit " + line);
+        }
+
+        /// <summary>
+        /// Least squares with outlier trimming: fits, drops points farther than 2.5 x MAD (and a floor) from the
+        /// fit, refits up to three times, and reports R2/RMSE on the kept points.
+        /// </summary>
+        private static float[] RobustSolve(List<AirframeProfile> fleet, Func<AirframeProfile, float[]> features,
+            Func<AirframeProfile, float> target, float residualFloor, out float r2, out float rmse, out int used)
+        {
+            r2 = 0f; rmse = 0f; used = 0;
+            var rows = new List<float[]>(); var y = new List<float>();
+            for (int i = 0; i < fleet.Count; i++)
+            {
+                var row = features(fleet[i]); var v = target(fleet[i]);
+                if (row == null || row.Any(x => !Finite(x)) || !Finite(v)) continue;
+                rows.Add(row); y.Add(v);
+            }
+            if (rows.Count < 7) return null;
+            var idx = Enumerable.Range(0, rows.Count).ToList();
+            float[] coef = null;
+            for (int pass = 0; pass < 3; pass++)
+            {
+                coef = Solve(idx.Select(i => rows[i]).ToList(), idx.Select(i => y[i]).ToList());
+                if (coef == null) return null;
+                var residual = idx.Select(i => Math.Abs(Predict(coef, rows[i]) - y[i])).ToList();
+                var sorted = residual.OrderBy(x => x).ToList();
+                float med = Median(sorted);
+                float sigma = 1.4826f * med;
+                float limit = Mathf.Max(2.5f * sigma, residualFloor);
+                var keep = new List<int>();
+                for (int k = 0; k < idx.Count; k++)
+                    if (residual[k] <= limit) keep.Add(idx[k]);
+                if (keep.Count == idx.Count || keep.Count < 6) break;
+                idx = keep;
+            }
+            coef = Solve(idx.Select(i => rows[i]).ToList(), idx.Select(i => y[i]).ToList());
+            if (coef == null) return null;
+            used = idx.Count;
+            var residuals = idx.Select(i => Predict(coef, rows[i]) - y[i]).ToList();
+            rmse = Mathf.Sqrt((float)residuals.Sum(e => e * e) / Mathf.Max(1, residuals.Count));
+            float mean = (float)y.Where((v, i) => idx.Contains(i)).Average();
+            float ssTot = 0f, ssRes = 0f;
+            for (int k = 0; k < idx.Count; k++)
+            {
+                float obs = y[idx[k]], err = residuals[k], d = obs - mean;
+                ssTot += d * d; ssRes += err * err;
+            }
+            r2 = ssTot > 1e-6f ? 1f - ssRes / ssTot : 0f;
+            return coef;
+        }
+
+        private static float Predict(float[] coef, float[] row)
+        {
+            float sum = 0f;
+            for (int i = 0; i < coef.Length; i++) sum += coef[i] * row[i];
+            return sum;
         }
 
         /// <summary>Ordinary least squares via the normal equations; null if singular.</summary>

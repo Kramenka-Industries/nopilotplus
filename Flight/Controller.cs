@@ -92,7 +92,9 @@ namespace NoPilotPlus
             Rigidbody rb = a.CockpitRB() ?? a.rb;
             Transform tr = rb.transform;
             Vector3 target = tr.InverseTransformDirection(omega);
-            target = new Vector3(Mathf.Clamp(target.x, -3f, 3f), Mathf.Clamp(target.y, -2f, 2f), Mathf.Clamp(target.z, -5f, 5f));
+            bool survey = Survey.IsSubject(a);
+            float rollCap = survey ? 10f : 5f;
+            target = new Vector3(Mathf.Clamp(target.x, -3f, 3f), Mathf.Clamp(target.y, -2f, 2f), Mathf.Clamp(target.z, -rollCap, rollCap));
 
             float fast = a.rb.linearVelocity.magnitude;
             // Predictive g cap: pitch rate times speed is the load, so cap the commanded rate at the one that makes a
@@ -100,19 +102,23 @@ namespace NoPilotPlus
             // 250 m/s asks for 75 g). Applied in every manoeuvre except an explicit post-stall one: gating the cap on
             // "AoA under 25 deg or fast" left a slow jet past 25 deg AoA with no cap at all, which is how a break at
             // low speed pulled to a stall. Slow jets cannot pull 9 g either: the AoA governor of each manoeuvre and
-            // the airframe's own lift bound the real turn, and the cap keeps the request sane meanwhile.
-            if (!postStall && !Survey.IsSubject(a))
+            // the airframe's own lift bound the real turn, and the cap keeps the request sane meanwhile. A survey
+            // test jet uses the survey's own limit (the airframe's g limit and measured structure), never the
+            // tactical pull limits: the test must not tear the airframe or leave its flight envelope.
+            if (!postStall)
             {
-                float allowed = emergency ? Stress.RushG(a) : Stress.SafeG(a, Settings.AirframeProfiles.Value ? Profiles.For(a) : null);
+                float allowed = survey ? Survey.SafeG(a)
+                    : emergency ? Stress.RushG(a)
+                    : Stress.SafeG(a, Settings.AirframeProfiles.Value ? Profiles.For(a) : null);
                 float maxRate = allowed * 9.81f / Mathf.Max(fast, 40f);
                 target.x = Mathf.Clamp(target.x, -maxRate, maxRate);
             }
 
             // Fast, rudder and roll are dangerous: full rudder at 1,300 km/h is a huge sideslip, and a 600 deg/s roll
             // can couple inertias. Above about 610 km/h the rudder authority falls with dynamic pressure and the roll
-            // rate asked for with speed.
-            float yawAuthority = 1f, rollMax = 5f;
-            if (fast > 170f)
+            // rate asked for with speed. The survey measures the airframe's own authority, so it bypasses this.
+            float yawAuthority = 1f, rollMax = rollCap;
+            if (fast > 170f && !survey)
             {
                 float q = 170f / fast;
                 yawAuthority = Mathf.Max(0.15f, q * q);

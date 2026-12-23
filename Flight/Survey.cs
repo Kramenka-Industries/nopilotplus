@@ -16,28 +16,59 @@ namespace NoPilotPlus
 {
     /// <summary>
     /// The flight-test survey (dev tool, launched with -nppSurvey; optional -nppOnly "Name,Name" and -nppOut dir):
-    /// every installed fixed-wing airframe flies alone tens of km from a parked camera, with its AI pilot step and
-    /// autopilot switched off, through the same tests under the mod's own rate controller:
-    /// 1. accel: level at full throttle from corner speed for 5 s;
-    /// 2. turn: from corner speed, banked ~80 deg to the FBW AoA limit for 8 s at full throttle: sustained and peak
-    ///    turn rate, speed lost per second, peak g, highest AoA (departs if AoA ran away past the limit);
-    /// 3. roll: full roll command for 1.5 s from 1.1x corner: peak roll rate;
+    /// every installed fixed-wing airframe flies alone in a clear test area far from the mission's units, with the
+    /// mod's tactical hooks and the stock AI switched off for it (Api.IsAi excludes the subject; its pilot step,
+    /// pilot state changes and g damage are held off), through the tests under the mod's own rate controller:
+    /// 1. accel: level at full throttle from the tested corner speed for 5 s;
+    /// 2. turn: from corner speed, banked ~80 deg toward the FBW AoA limit for 8 s at full throttle, never above
+    ///    the airframe's own g limit or the structure governor's safe g: sustained and peak turn rate, speed lost
+    ///    per second, peak g, highest AoA (a departure aborts and retries the trial);
+    /// 3. roll: full roll command for 3 s from 1.1x corner (capped at 0.9x top speed), bypassing the mod's
+    ///    high-speed roll reduction: peak roll rate;
     /// 4. slow pitch: full pitch-up for 1.5 s at half corner speed: peak pitch rate (post-stall authority).
-    /// The results are written to BepInEx/config/NoPilotPlus/airframe-profiles.json (a full survey refits the
-    /// estimator and fleet thresholds; -nppOnly merges into the store and keeps the fleet-wide numbers) and to a CSV
-    /// in the output folder. The game quits when done.
+    /// A trial that loses, damages or departs the airframe, or has traffic come near, is retried (up to three
+    /// attempts); only complete valid measurements are marked measured and saved. The results are written to
+    /// BepInEx/config/NoPilotPlus/airframe-profiles.json (a full survey refits the estimator and fleet thresholds;
+    /// -nppOnly merges into the store and keeps the fleet-wide numbers) and to a CSV in the output folder. The game
+    /// quits when done.
     /// </summary>
     internal static class Survey
     {
+        private const int Attempts = 3;
+        private const float TestAltitude = 8000f;
+        private const float MinAircraftDistance = 15000f; // aircraft/missile this near abort the trial
+        private const float MinGroundDistance = 7000f;
+
         private static Aircraft _subject;
+        private static AirframeProfile _profile;
         private static Func<Aircraft, (Vector3 omega, float throttle)> _control;
-        private static float _alpha = 25f, _prevAoa, _nextDiag;
+        private static float _alpha = 25f, _prevAoa, _nextDiag, _rollRate = 5f;
         private static bool _verbose;
         private static bool _running;
         private static Action<string> _log;
+        private static string _fail;
+        private static string _lastSeen = "";
+        private static string _hazardWhy;
+        private static float _nextHazardCheck;
+        private static int _initialParts;
+        private static bool _trialActive;
 
         internal static bool IsSubject(Aircraft a) => a != null && a == _subject;
         internal static bool Running => _running;
+
+        /// <summary>
+        /// The g a survey trial may pull: the airframe's own g limit (stock and fly-by-wire, whichever is lower) and
+        /// the structure governor's safe g, so a test never tears the airframe and the measurement stays inside the
+        /// airframe's flight envelope.
+        /// </summary>
+        internal static float SafeG(Aircraft a)
+        {
+            var p = _profile;
+            if (p == null) return 9f;
+            float lim = p.GLimit > 1f ? p.GLimit : 9f;
+            if (p.FbwGLimit > 1f) lim = Mathf.Min(lim, p.FbwGLimit);
+            return Mathf.Max(1.5f, Mathf.Min(lim, Stress.SafeG(a, p)));
+        }
 
         internal static void Apply(Harmony harmony)
         {
@@ -54,6 +85,15 @@ namespace NoPilotPlus
             Plugin.Patch("survey: pilot step off",
                 AccessTools.Method(typeof(Pilot), nameof(Pilot.Pilot_OnAeroInputsApplied)),
                 prefix: nameof(PilotStepPrefix), owner: typeof(Survey));
+            Plugin.Patch("survey: test pilot g tolerance",
+                AccessTools.Method(typeof(Pilot), nameof(Pilot.TakeGForceDamage)),
+                prefix: nameof(NoPilotDamagePrefix), owner: typeof(Survey));
+            Plugin.Patch("survey: test pilot state held",
+                AccessTools.Method(typeof(Pilot), nameof(Pilot.SwitchState)),
+                prefix: nameof(SwitchStatePrefix), owner: typeof(Survey));
+            Plugin.Patch("survey: test pilot state held (new)",
+                AccessTools.Method(typeof(Pilot), nameof(Pilot.SwitchStateNew)),
+                prefix: nameof(SwitchStatePrefix), owner: typeof(Survey));
         }
 
         private static bool AutoAimPrefix(AutopilotPlane __instance) => !IsSubject(__instance != null ? __instance.aircraft : null);
@@ -78,6 +118,13 @@ namespace NoPilotPlus
             __instance.velocityPrev = Vector3.zero; // "no previous sample": no g spike when the step resumes
             return false;
         }
+
+        /// <summary>The test pilot takes no g damage: extreme readings during the speed resets must not kill or hurt it.</summary>
+        private static bool NoPilotDamagePrefix(Pilot __instance) => __instance == null || !IsSubject(__instance.aircraft);
+
+        /// <summary>No pilot state changes (landing, taxi, takeoff...) while the trial is flying: only the survey steers it.</summary>
+        private static bool SwitchStatePrefix(Pilot __instance, PilotBaseState state) =>
+            __instance == null || state == null || !IsSubject(__instance.aircraft) || !_trialActive;
 
         private static void Log(string line)
         {
@@ -104,16 +151,46 @@ namespace NoPilotPlus
         /// <summary>Chosen either by the command line (-nppSurvey) or the [Survey] RunOnNextMission config toggle.</summary>
         internal static bool Requested => CommandLine || (Settings.SurveyRun != null && Settings.SurveyRun.Value);
 
+        /// <summary>
+        /// Clears [Survey] RunOnNextMission and verifies the file: a one-shot run must not fire again on the next
+        /// mission even if BepInEx's Config.Save did not persist.
+        /// </summary>
+        private static void ClearConfigSwitch()
+        {
+            try
+            {
+                Settings.SurveyRun.Value = false;
+                Plugin.Instance.Config.Save();
+            }
+            catch (Exception ex) { Log("survey: config save failed: " + ex.Message); }
+
+            bool stillOn = Settings.SurveyRun != null && Settings.SurveyRun.Value;
+            try
+            {
+                string path = Plugin.Instance.Config.ConfigFilePath;
+                if (!string.IsNullOrEmpty(path) && File.Exists(path))
+                {
+                    string text = File.ReadAllText(path);
+                    if (text.Contains("RunOnNextMission = true"))
+                    {
+                        File.WriteAllText(path, text.Replace("RunOnNextMission = true", "RunOnNextMission = false"));
+                        Log("survey: cleared RunOnNextMission directly in the config file (Config.Save did not persist).");
+                    }
+                    stillOn = File.ReadAllText(path).Contains("RunOnNextMission = true");
+                }
+            }
+            catch (Exception ex) { Log("survey: could not verify the config file: " + ex.Message); }
+            if (stillOn) Log("survey: warning: [Survey] RunOnNextMission is still on disk; clear it before loading another mission.");
+            else Log("survey: started from config [Survey] RunOnNextMission (switch cleared).");
+        }
+
         /// <summary>Waits for a single-player mission, runs the survey and quits the game.</summary>
         internal static IEnumerator Launch()
         {
-            // A config-triggered survey turns itself off straight away so it cannot run twice.
-            if (!CommandLine && Settings.SurveyRun != null && Settings.SurveyRun.Value)
-            {
-                Settings.SurveyRun.Value = false;
-                try { Plugin.Instance.Config.Save(); } catch { /* still off for this session */ }
-                Log("survey: started from config [Survey] RunOnNextMission (switch cleared).");
-            }
+            // A survey turns the one-shot config switch off straight away (also on a command-line run) so it cannot
+            // run twice, and verifies the file: Config.Save alone did not persist in the field once.
+            if (Settings.SurveyRun != null && Settings.SurveyRun.Value) ClearConfigSwitch();
+            else if (!CommandLine) Log("survey: started from command line (out folder below).");
             string outDir = Arg("-nppOut", "");
             if (outDir.Length == 0) outDir = Settings.SurveyOut != null && !string.IsNullOrEmpty(Settings.SurveyOut.Value)
                 ? Settings.SurveyOut.Value : Path.Combine(Paths.GameRootPath, "NoPilotPlus-survey");
@@ -180,143 +257,283 @@ namespace NoPilotPlus
                 }
                 catch { /* camera optional */ }
 
-                var pos = new GlobalPosition(-12000f + (i % 3) * 4000f, 5000f, -12000f + (i / 3 % 4) * 4000f);
-                var rot = Quaternion.LookRotation(Vector3.forward, Vector3.up);
-                Aircraft a = Spawn(def, hq, pos, rot, 200f);
-                if (a == null)
+                AirframeProfile result = null, lastProfile = null;
+                string lastIssue = "not run";
+                for (int attempt = 1; attempt <= Attempts && result == null; attempt++)
                 {
-                    Log($"survey: {def.unitName}: spawn failed");
-                    continue;
-                }
-                _subject = a;
-                _control = Level;
-                ForceComplex(a);
-                yield return new WaitForSeconds(1f);
-                if (a == null || a.disabled)
-                {
-                    Log($"survey: {def.unitName}: lost on spawn");
+                    Vector3 area = SafeSpawnPoint();
+                    var pos = new GlobalPosition(
+                        area.x + (attempt - 1) * 2500f + (i % 4) * 900f,
+                        TestAltitude,
+                        area.z - (attempt - 1) * 1800f + (i / 4 % 3) * 900f);
+                    var rot = Quaternion.LookRotation(Vector3.forward, Vector3.up);
+                    Aircraft a = Spawn(def, hq, pos, rot, 200f);
+                    if (a == null)
+                    {
+                        lastIssue = "spawn failed";
+                        Log($"survey: {def.unitName}: attempt {attempt}: spawn failed");
+                        continue;
+                    }
+                    _subject = a;
+                    _profile = null;
+                    _control = null;
+                    _trialActive = false;
+                    _fail = null;
+                    _hazardWhy = null;
+                    _nextHazardCheck = 0f;
+                    _initialParts = 0;
+                    ForceComplex(a);
+                    yield return new WaitForSeconds(0.8f);
+                    if (a == null || a.disabled)
+                    {
+                        lastIssue = "lost on spawn; " + _lastSeen;
+                        _control = null;
+                        Despawn(a);
+                        _subject = null;
+                        yield return new WaitForSeconds(0.3f);
+                        continue;
+                    }
+                    ForceComplex(a);
+                    _initialParts = a.partLookup != null ? a.partLookup.Count : 0;
+
+                    var p = Profiles.ReadStatic(a);
+                    lastProfile = p;
+                    p.Attempts = attempt;
+                    float maxTest = Mathf.Max(80f, p.MaxSpeed * 0.9f);
+                    float corner = Mathf.Clamp(p.CornerSpeed, 60f, maxTest);
+                    p.CornerTested = corner;
+                    _profile = p;
+                    _alpha = Mathf.Max(8f, p.AlphaLimit);
+                    _prevAoa = 0f;
+                    _rollRate = Mathf.Clamp(p.FbwRollRate > 0.5f ? p.FbwRollRate : 5f, 1.5f, 10f);
+                    if (_verbose)
+                        Log($"  {p.Name} attempt {attempt}: corner {corner:0} (static {p.CornerSpeed:0}, max {p.MaxSpeed:0}) alpha {_alpha:0.0} g cap {SafeG(a):0.0} roll {_rollRate:0.00} rad/s");
+
+                    _control = Level;
+                    _trialActive = true;
+                    yield return Trial(a, p, corner);
+                    _trialActive = false;
+
+                    string why = _fail;
+                    if (why == null && !Alive(a, out why)) { /* hazard check at trial end */ }
+                    if (why == null)
+                    {
+                        p.Measured = true;
+                        p.Issue = null;
+                        result = p;
+                    }
+                    else
+                    {
+                        lastIssue = why;
+                        p.Measured = false;
+                        p.Issue = why;
+                        Log($"survey: {p.Name}: attempt {attempt} failed: {why}");
+                    }
+                    _control = null;
+                    Despawn(a);
                     _subject = null;
-                    continue;
+                    _profile = null;
+                    yield return new WaitForSeconds(0.5f);
                 }
-                ForceComplex(a);
 
-                var p = Profiles.ReadStatic(a);
-                float corner = Mathf.Max(60f, p.CornerSpeed);
-                _alpha = p.AlphaLimit;
-
-                // 1. Level acceleration from corner speed.
-                _control = Level;
-                SetSpeed(a, corner);
-                yield return new WaitForSeconds(1f);
-                float v0 = a.rb.linearVelocity.magnitude;
-                for (int s = 0; s < 5; s++)
+                if (result != null)
                 {
-                    if (_verbose && !Lost(a)) Log($"  {def.unitName} accel t{s}: {Diag(a)}");
-                    yield return new WaitForSeconds(1f);
+                    results.Add(result);
+                    Log(string.Format(CultureInfo.InvariantCulture,
+                        "survey: {0,-28} T/W {1:0.00}  wingload {2,4:0}  corner {3,3:0}  turn {4,4:0.0} (peak {5,4:0.0}) deg/s  bleed {6,5:0.0}  accel {7,5:0.0}  roll {8,3:0}  slowpitch {9,3:0}  peak g {10,4:0.0}  vec {11}  alpha {12:0} (max {14:0})  fbw g {13:0.0}{15}",
+                        result.Name, result.ThrustToWeight, result.WingLoading, result.CornerTested, result.SustainedTurn, result.PeakTurn, result.TurnBleed, result.Accel, result.RollRate, result.SlowPitch, result.PeakG,
+                        result.Vectoring, result.AlphaLimit, result.FbwGLimit, result.MaxTurnAoA, (result.RelaxedStability ? "  relaxed" : "") + (result.Departs ? "  DEPARTS" : "")));
                 }
-                if (Lost(a)) { Log($"survey: {def.unitName}: lost in accel; {_lastSeen}"); _subject = null; continue; }
-                p.Accel = (a.rb.linearVelocity.magnitude - v0) / 5f;
-
-                // 2. Maximum sustained turn at the FBW AoA limit.
-                SetSpeed(a, corner);
-                _control = MaxTurn;
-                float start = Time.time, lastHeading = Heading(a), peakRate = 0f, peakG = 0f;
-                float sumRate = 0f, maxAoa = 0f;
-                int samples = 0;
-                _prevAoa = 0f;
-                _nextDiag = 0f;
-                while (Time.time - start < 8f)
+                else
                 {
-                    yield return new WaitForFixedUpdate();
-                    if (Lost(a)) break;
-                    float h = Heading(a);
-                    float dh = Mathf.Abs(Mathf.DeltaAngle(lastHeading, h));
-                    lastHeading = h;
-                    float rate = dh / Time.fixedDeltaTime;
-                    if (Time.time - start > 0.5f) peakRate = Mathf.Max(peakRate, rate);
-                    if (Time.time - start > 2f) { sumRate += rate; samples++; }
-                    if (Time.time - start > 0.5f) peakG = Mathf.Max(peakG, a.gForce);
-                    maxAoa = Mathf.Max(maxAoa, _prevAoa);
-                    if (_verbose && Time.time - start >= _nextDiag)
-                    {
-                        _nextDiag = Time.time - start + 1f;
-                        Log($"  {def.unitName} turn: rate {rate:0.0} {Diag(a)}");
-                    }
+                    var failed = lastProfile ?? new AirframeProfile { Name = def.unitName, Key = Profiles.Key(def) };
+                    failed.Measured = false;
+                    failed.Issue = lastIssue;
+                    failed.Attempts = Attempts;
+                    results.Add(failed);
+                    Log($"survey: {failed.Name}: NOT MEASURED after {Attempts} attempts: {lastIssue}");
                 }
-                if (Lost(a)) { Log($"survey: {def.unitName}: lost in the turn; {_lastSeen}"); _subject = null; continue; }
-                p.SustainedTurn = samples > 0 ? sumRate / samples : 0f;
-                p.PeakTurn = peakRate;
-                p.TurnBleed = (corner - a.rb.linearVelocity.magnitude) / 8f;
-                p.PeakG = peakG;
-                p.MaxTurnAoA = maxAoa;
-                p.Departs = maxAoa > _alpha + 15f;
-                if (p.Departs)
-                {
-                    var est = new AirframeProfile { ThrustToWeight = p.ThrustToWeight, WingLoading = p.WingLoading, AlphaLimit = p.AlphaLimit, Vectoring = p.Vectoring, GLimit = p.GLimit };
-                    Profiles.Estimate(est);
-                    Log($"survey: {def.unitName} departed in the turn (AoA {maxAoa:0} deg against a limit of {_alpha:0}); using the estimated turn {est.SustainedTurn:0.0} deg/s");
-                    p.SustainedTurn = est.SustainedTurn;
-                    p.PeakTurn = Mathf.Max(p.PeakTurn, est.PeakTurn);
-                    p.TurnBleed = est.TurnBleed;
-                }
-
-                // 3. Roll rate.
-                SetSpeed(a, corner * 1.1f);
-                _control = Level;
-                yield return new WaitForSeconds(1f);
-                _control = Roll;
-                float peakRoll = 0f;
-                start = Time.time;
-                _nextDiag = 0f;
-                while (Time.time - start < 1.5f)
-                {
-                    yield return new WaitForFixedUpdate();
-                    if (Lost(a)) break;
-                    var rb = a.CockpitRB() != null ? a.CockpitRB() : a.rb;
-                    peakRoll = Mathf.Max(peakRoll, Mathf.Abs(rb.transform.InverseTransformDirection(rb.angularVelocity).z) * Mathf.Rad2Deg);
-                    if (_verbose && Time.time - start >= _nextDiag)
-                    {
-                        _nextDiag = Time.time - start + 0.3f;
-                        Log($"  {def.unitName} roll: {Diag(a)}");
-                    }
-                }
-                if (Lost(a)) { Log($"survey: {def.unitName}: lost in the roll; {_lastSeen}"); _subject = null; continue; }
-                p.RollRate = peakRoll;
-
-                // 4. Low-speed pitch authority.
-                _control = Level;
-                SetSpeed(a, corner * 0.5f);
-                yield return new WaitForSeconds(0.3f);
-                _control = PitchUp;
-                float peakPitch = 0f;
-                start = Time.time;
-                while (Time.time - start < 1.5f)
-                {
-                    yield return new WaitForFixedUpdate();
-                    if (Lost(a)) break;
-                    var rb = a.CockpitRB() != null ? a.CockpitRB() : a.rb;
-                    peakPitch = Mathf.Max(peakPitch, Mathf.Abs(rb.transform.InverseTransformDirection(rb.angularVelocity).x) * Mathf.Rad2Deg);
-                }
-                p.SlowPitch = peakPitch;
-                p.Measured = !Lost(a) && p.SustainedTurn > 0f;
-
-                _subject = null;
-                _control = null;
-                Despawn(a);
-                results.Add(p);
-                Log(string.Format(CultureInfo.InvariantCulture,
-                    "survey: {0,-28} T/W {1:0.00}  wingload {2,4:0}  corner {3,3:0}  turn {4,4:0.0} (peak {5,4:0.0}) deg/s  bleed {6,5:0.0}  accel {7,5:0.0}  roll {8,3:0}  slowpitch {9,3:0}  peak g {10,4:0.0}  vec {11}  alpha {12:0} (max {14:0})  fbw g {13:0.0}{15}",
-                    p.Name, p.ThrustToWeight, p.WingLoading, p.CornerSpeed, p.SustainedTurn, p.PeakTurn, p.TurnBleed, p.Accel, p.RollRate, p.SlowPitch, p.PeakG,
-                    p.Vectoring, p.AlphaLimit, p.FbwGLimit, p.MaxTurnAoA, (p.RelaxedStability ? "  relaxed" : "") + (p.Departs ? "  DEPARTS" : "")));
-                yield return new WaitForSeconds(0.5f);
             }
 
             _running = false;
             _subject = null;
             _control = null;
+            _profile = null;
+            _trialActive = false;
             bool partial = only.Length > 0;
             Profiles.SaveSurvey(results, partial, Log);
             try { WriteCsv(Path.Combine(outDir, "airframe-survey.csv"), results); } catch (Exception ex) { Log("survey: csv: " + ex.Message); }
+            int okCount = results.Count(r => r.Measured);
+            Log($"survey: {okCount} measured, {results.Count - okCount} not measured.");
+        }
+
+        // ---- one trial ------------------------------------------------------------------------------
+
+        private static IEnumerator Trial(Aircraft a, AirframeProfile p, float corner)
+        {
+            _control = Level;
+            SetSpeed(a, corner);
+            yield return new WaitForSeconds(0.3f);
+            if (!Alive(a, out string why)) { _fail = why; yield break; }
+
+            float t0 = Time.time;
+            while (!a.Ignition && Time.time - t0 < 10f)
+            {
+                yield return new WaitForFixedUpdate();
+                if (!Alive(a, out why)) { _fail = why; yield break; }
+            }
+            if (!a.Ignition) { _fail = "engine did not light"; yield break; }
+            yield return new WaitForSeconds(0.5f);
+            if (!Alive(a, out why)) { _fail = why; yield break; }
+
+            yield return PhaseAccel(a, p, corner);
+            if (_fail != null) yield break;
+            yield return PhaseTurn(a, p, corner);
+            if (_fail != null) yield break;
+            yield return PhaseRoll(a, p, corner);
+            if (_fail != null) yield break;
+            yield return PhaseSlowPitch(a, p, corner);
+        }
+
+        private static IEnumerator PhaseAccel(Aircraft a, AirframeProfile p, float corner)
+        {
+            _control = Level;
+            SetSpeed(a, corner);
+            yield return new WaitForSeconds(0.6f);
+            if (!Alive(a, out string why)) { _fail = why; yield break; }
+            if (TotalThrust(a) <= 1f) { _fail = "no engine thrust"; yield break; }
+            float v0 = a.rb.linearVelocity.magnitude;
+            float alt0 = a.radarAlt;
+            float t0 = Time.time;
+            for (int s = 0; s < 5; s++)
+            {
+                if (_verbose && Alive(a, out _)) Log($"  {p.Name} accel t{s}: {Diag(a)}");
+                yield return new WaitForSeconds(1f);
+                if (!Alive(a, out why)) { _fail = why; yield break; }
+                if (Mathf.Abs(a.radarAlt - alt0) > 350f) { _fail = "accel test not level"; yield break; }
+            }
+            float dt = Mathf.Max(0.5f, Time.time - t0);
+            p.Accel = (a.rb.linearVelocity.magnitude - v0) / dt;
+            if (float.IsNaN(p.Accel) || float.IsInfinity(p.Accel) || p.Accel < -6f || p.Accel > 25f)
+                _fail = string.Format(CultureInfo.InvariantCulture, "implausible accel {0:0.0} m/s2", p.Accel);
+        }
+
+        private static IEnumerator PhaseTurn(Aircraft a, AirframeProfile p, float corner)
+        {
+            SetSpeed(a, corner);
+            _control = MaxTurn;
+            _prevAoa = 0f;
+            float start = Time.time, startAlt = a.radarAlt, lastHeading = Heading(a), peakRate = 0f, peakG = 0f, sumRate = 0f, maxAoa = 0f;
+            int samples = 0;
+            _nextDiag = 0f;
+            while (Time.time - start < 8f)
+            {
+                yield return new WaitForFixedUpdate();
+                if (!Alive(a, out string why)) { _fail = why; yield break; }
+                float h = Heading(a);
+                float dh = Mathf.Abs(Mathf.DeltaAngle(lastHeading, h));
+                lastHeading = h;
+                float rate = dh / Mathf.Max(1e-4f, Time.fixedDeltaTime);
+                float aoa = Api.AoA(a);
+                maxAoa = Mathf.Max(maxAoa, aoa);
+                if (Time.time - start > 0.5f) { peakRate = Mathf.Max(peakRate, rate); peakG = Mathf.Max(peakG, a.gForce); }
+                if (Time.time - start > 2f) { sumRate += rate; samples++; }
+                if (maxAoa > _alpha + 15f)
+                {
+                    p.MaxTurnAoA = maxAoa;
+                    p.Departs = true;
+                    _fail = string.Format(CultureInfo.InvariantCulture, "departed in the turn (AoA {0:0} vs limit {1:0})", maxAoa, _alpha);
+                    yield break;
+                }
+                if (a.radarAlt < startAlt - 1500f) { _fail = "turn test descended"; yield break; }
+                if (_verbose && Time.time - start >= _nextDiag)
+                {
+                    _nextDiag = Time.time - start + 1f;
+                    Log($"  {p.Name} turn: rate {rate:0.0} {Diag(a)}");
+                }
+            }
+            p.SustainedTurn = samples > 0 ? sumRate / samples : 0f;
+            p.PeakTurn = peakRate;
+            p.TurnBleed = (corner - a.rb.linearVelocity.magnitude) / 8f;
+            p.PeakG = peakG;
+            p.MaxTurnAoA = maxAoa;
+            p.Departs = maxAoa > _alpha + 15f;
+            if (p.SustainedTurn < 1f || p.PeakTurn < 1f) _fail = "turn test produced no turn";
+        }
+
+        private static IEnumerator PhaseRoll(Aircraft a, AirframeProfile p, float corner)
+        {
+            float speed = Mathf.Clamp(corner * 1.1f, 60f, Mathf.Max(80f, p.MaxSpeed * 0.9f));
+            _control = Level;
+            SetSpeed(a, speed);
+            yield return LevelOut(a, 4f);
+            if (_fail != null) yield break;
+            SetSpeed(a, speed);
+            yield return new WaitForSeconds(0.2f);
+            if (!Alive(a, out string why)) { _fail = why; yield break; }
+            _control = Roll;
+            float peak = 0f, tailSum = 0f;
+            int tailN = 0;
+            float start = Time.time;
+            _nextDiag = 0f;
+            while (Time.time - start < 3f)
+            {
+                yield return new WaitForFixedUpdate();
+                if (!Alive(a, out why)) { _fail = why; yield break; }
+                var rb = a.CockpitRB() != null ? a.CockpitRB() : a.rb;
+                float rate = Mathf.Abs(rb.transform.InverseTransformDirection(rb.angularVelocity).z) * Mathf.Rad2Deg;
+                if (Time.time - start > 0.35f) peak = Mathf.Max(peak, rate);
+                if (Time.time - start > 1.8f) { tailSum += rate; tailN++; }
+                if (_verbose && Time.time - start >= _nextDiag)
+                {
+                    _nextDiag = Time.time - start + 0.4f;
+                    Log($"  {p.Name} roll: rate {rate:0} {Diag(a)}");
+                }
+            }
+            p.RollRate = peak;
+            float plateau = tailN > 0 ? tailSum / tailN : 0f;
+            if (peak < 1f) _fail = "roll test produced no roll";
+            else if (_verbose) Log($"  {p.Name} roll plateau {plateau:0} deg/s");
+        }
+
+        private static IEnumerator PhaseSlowPitch(Aircraft a, AirframeProfile p, float corner)
+        {
+            float speed = Mathf.Max(50f, corner * 0.5f);
+            _control = Level;
+            SetSpeed(a, speed);
+            yield return LevelOut(a, 4f);
+            if (_fail != null) yield break;
+            SetSpeed(a, speed);
+            yield return new WaitForSeconds(0.2f);
+            if (!Alive(a, out string why)) { _fail = why; yield break; }
+            _control = PitchUp;
+            float peak = 0f, startAlt = a.radarAlt, start = Time.time;
+            while (Time.time - start < 1.5f)
+            {
+                yield return new WaitForFixedUpdate();
+                if (!Alive(a, out why)) { _fail = why; yield break; }
+                var rb = a.CockpitRB() != null ? a.CockpitRB() : a.rb;
+                peak = Mathf.Max(peak, Mathf.Abs(rb.transform.InverseTransformDirection(rb.angularVelocity).x) * Mathf.Rad2Deg);
+                if (Api.AoA(a) > _alpha + 30f) { _fail = "departed in slow pitch"; yield break; }
+                if (a.radarAlt < startAlt - 1200f) { _fail = "slow pitch descended"; yield break; }
+            }
+            p.SlowPitch = peak;
+            if (peak < 1f) _fail = "slow pitch produced no pitch";
+        }
+
+        /// <summary>Rolls wings level with the Level controller before a test (slow-rolling airframes need a few seconds).</summary>
+        private static IEnumerator LevelOut(Aircraft a, float maxSeconds)
+        {
+            _control = Level;
+            float start = Time.time;
+            while (Time.time - start < maxSeconds)
+            {
+                yield return new WaitForFixedUpdate();
+                if (!Alive(a, out string why)) { _fail = why; yield break; }
+                if (Time.time - start < 0.25f) continue;
+                var tr = (a.CockpitRB() != null ? a.CockpitRB() : a.rb).transform;
+                if (Api.BankAngle(tr.forward, tr.up) < 8f && Mathf.Abs(a.rb.linearVelocity.y) < 15f) yield break;
+            }
         }
 
         // ---- test pilot -----------------------------------------------------------------------------
@@ -330,6 +547,8 @@ namespace NoPilotPlus
                 if (a == null || a.disabled || _control == null) continue;
                 try
                 {
+                    // Structure readings for the trial's own safe-g cap (Stress.SafeG uses the measured joints).
+                    if (!a.simplePhysics) Stress.Measure(a);
                     var (omega, throttle) = _control(a);
                     Controller.ApplyRates(a, omega, throttle, 1f);
                 }
@@ -357,21 +576,26 @@ namespace NoPilotPlus
             Vector3 roll = Api.Turn(tr.up, wantUp, 4f, 4f);
             roll = fwd * Vector3.Dot(roll, fwd);
             // Pull to just under the fly-by-wire AoA limit (the edge of a sustained turn): load-factor feed-forward,
-            // then AoA error damped by AoA rate.
+            // then AoA error damped by AoA rate. A hard AoA guard backs the pull off at the limit so a clean test
+            // airframe is never driven into a departure (Controller also caps the pitch rate by Survey.SafeG).
             Vector3 lv = tr.InverseTransformDirection(a.rb.linearVelocity);
-            float aoa = Mathf.Atan2(-lv.y, lv.z) * Mathf.Rad2Deg;
-            float aoaRate = (aoa - _prevAoa) / Time.fixedDeltaTime;
+            float aoa = Mathf.Atan2(-lv.y, Mathf.Max(lv.z, 1f)) * Mathf.Rad2Deg;
+            float aoaRate = (aoa - _prevAoa) / Mathf.Max(1e-4f, Time.fixedDeltaTime);
             _prevAoa = aoa;
-            float want = Mathf.Max(12f, _alpha);
-            float ff = Mathf.Max(0f, a.gForce) * 9.81f / Mathf.Max(30f, a.speed);
-            float pull = Mathf.Clamp(ff + 0.05f * (want - aoa) - 0.02f * aoaRate, -1f, 3f);
+            float want = Mathf.Max(8f, _alpha - 1f);
+            float speed = Mathf.Max(30f, a.rb.linearVelocity.magnitude);
+            float ff = Mathf.Max(0f, a.gForce) * 9.81f / speed;
+            float pull = ff + 0.08f * (want - aoa) - 0.03f * aoaRate;
+            if (aoa > _alpha - 0.5f) pull = Mathf.Min(pull, Mathf.Max(0f, (want - aoa) * 0.15f));
+            if (aoa > _alpha + 1.5f) pull = Mathf.Min(pull, -0.3f);
+            pull = Mathf.Clamp(pull, -1f, 3f);
             return (roll + tr.right * -pull, 1f);
         }
 
         private static (Vector3, float) Roll(Aircraft a)
         {
             var tr = (a.CockpitRB() != null ? a.CockpitRB() : a.rb).transform;
-            return (tr.forward * -5f, 1f);
+            return (tr.forward * -_rollRate, 1f);
         }
 
         private static (Vector3, float) PitchUp(Aircraft a)
@@ -385,10 +609,7 @@ namespace NoPilotPlus
             try
             {
                 var inp = a.GetInputs();
-                float thrust = 0f;
-                if (a.engines != null)
-                    for (int i = 0; i < a.engines.Count; i++)
-                        if (a.engines[i] != null) thrust += a.engines[i].GetThrust();
+                float thrust = TotalThrust(a);
                 var rb = a.CockpitRB() != null ? a.CockpitRB() : a.rb;
                 var tr = rb.transform;
                 Vector3 lv = tr.InverseTransformDirection(a.rb.linearVelocity);
@@ -402,18 +623,149 @@ namespace NoPilotPlus
             catch (Exception ex) { return "diag failed: " + ex.Message; }
         }
 
-        private static string _lastSeen = "";
-
-        private static bool Lost(Aircraft a)
+        private static float TotalThrust(Aircraft a)
         {
-            if (a == null || a.disabled) return true;
+            float thrust = 0f;
             try
             {
-                _lastSeen = $"pilot {(a.pilots != null && a.pilots.Length > 0 && a.pilots[0] != null && a.pilots[0].currentState != null ? a.pilots[0].currentState.GetType().Name : "none")}, " +
-                            $"{a.radarAlt:0} m radar alt, {a.speed * 3.6f:0} km/h, g {a.gForce:0.0}";
+                if (a.engines != null)
+                    for (int i = 0; i < a.engines.Count; i++)
+                        if (a.engines[i] != null) thrust += a.engines[i].GetThrust();
+            }
+            catch { }
+            return thrust;
+        }
+
+        private static void Remember(Aircraft a)
+        {
+            try
+            {
+                _lastSeen = $"pilot {(a != null && a.pilots != null && a.pilots.Length > 0 && a.pilots[0] != null && a.pilots[0].currentState != null ? a.pilots[0].currentState.GetType().Name : "none")}, " +
+                            $"{(a != null ? a.radarAlt : 0f):0} m radar alt, {(a != null ? a.speed * 3.6f : 0f):0} km/h, g {(a != null ? a.gForce : 0f):0.0}";
             }
             catch { _lastSeen = "lost"; }
-            return false;
+        }
+
+        /// <summary>Alive, undamaged and in a clear test area. Throttled hazard scans (0.15 s) keep the fixed step cheap.</summary>
+        private static bool Alive(Aircraft a, out string why)
+        {
+            why = null;
+            if (a == null || a.disabled) { Remember(a); why = "lost (" + _lastSeen + ")"; return false; }
+            if (Time.time >= _nextHazardCheck)
+            {
+                _nextHazardCheck = Time.time + 0.15f;
+                _hazardWhy = DamageReason(a);
+                if (_hazardWhy == null)
+                {
+                    string crowd = CrowdReason(a);
+                    if (crowd != null) _hazardWhy = "traffic nearby: " + crowd;
+                }
+            }
+            why = _hazardWhy;
+            return why == null;
+        }
+
+        private static string DamageReason(Aircraft a)
+        {
+            try
+            {
+                if (a.unitState != Unit.UnitState.Active) return "unit state " + a.unitState;
+                if (a.HasEjected()) return "pilot ejected";
+                if (a.pilots != null)
+                    for (int i = 0; i < a.pilots.Length; i++)
+                    {
+                        var pilot = a.pilots[i];
+                        if (pilot != null && pilot.dead) return "pilot dead";
+                    }
+                if (a.damageables != null)
+                    for (int i = 0; i < a.damageables.Count; i++)
+                        if (a.damageables[i].Removed) return "part removed";
+                if (a.partLookup != null)
+                {
+                    if (_initialParts > 0 && a.partLookup.Count < _initialParts) return "part lost";
+                    for (int i = 0; i < a.partLookup.Count; i++)
+                    {
+                        var part = a.partLookup[i];
+                        if (part == null || part.IsDetached()) return "part detached";
+                    }
+                }
+            }
+            catch { /* unreadable part list: treat as healthy until the next check */ }
+            return null;
+        }
+
+        private static string CrowdReason(Aircraft a)
+        {
+            try
+            {
+                var all = UnitRegistry.allUnits;
+                if (all == null) return null;
+                Vector3 p = a.transform.position;
+                for (int i = 0; i < all.Count; i++)
+                {
+                    var u = all[i];
+                    if (u == null || ReferenceEquals(u, a) || u.disabled) continue;
+                    float d = Vector3.Distance(u.transform.position, p);
+                    float safe = u is Missile ? MinAircraftDistance * 1.2f : u is Aircraft ? MinAircraftDistance : MinGroundDistance;
+                    if (d < safe) return $"{u.GetType().Name} {u.unitName} at {d:0} m";
+                }
+            }
+            catch { /* unit registry changed under us */ }
+            return null;
+        }
+
+        private static Vector3 SafeSpawnPoint()
+        {
+            Vector3 centroid = Vector3.zero;
+            int n = 0;
+            try
+            {
+                var all = UnitRegistry.allUnits;
+                if (all != null)
+                    for (int i = 0; i < all.Count; i++)
+                    {
+                        var u = all[i];
+                        if (u == null || u.disabled) continue;
+                        centroid += u.transform.position;
+                        n++;
+                    }
+            }
+            catch { }
+            if (n > 0) centroid /= n;
+            Vector3 best = centroid + new Vector3(0f, 0f, 45000f);
+            float bestMin = -1f;
+            float[] radii = { 30000f, 45000f, 60000f };
+            for (int r = 0; r < radii.Length; r++)
+                for (int k = 0; k < 16; k++)
+                {
+                    float ang = k * Mathf.PI * 2f / 16f;
+                    Vector3 cand = centroid + new Vector3(Mathf.Cos(ang) * radii[r], 0f, Mathf.Sin(ang) * radii[r]);
+                    float m = NearestUnitDistance(cand);
+                    if (m > bestMin) { bestMin = m; best = cand; }
+                }
+            best.y = TestAltitude;
+            if (bestMin < MinAircraftDistance)
+                Log($"survey: warning: nearest unit is only {Mathf.Max(0f, bestMin):0} m from the best test area; trials there will retry.");
+            return best;
+        }
+
+        private static float NearestUnitDistance(Vector3 p)
+        {
+            float min = float.MaxValue;
+            try
+            {
+                var all = UnitRegistry.allUnits;
+                if (all == null) return 100000f;
+                for (int i = 0; i < all.Count; i++)
+                {
+                    var u = all[i];
+                    if (u == null || u.disabled) continue;
+                    float d = Vector3.Distance(u.transform.position, new Vector3(p.x, TestAltitude, p.z));
+                    if (d < min) min = d;
+                }
+            }
+            catch { }
+            return min == float.MaxValue ? 100000f : min;
         }
 
         private static float Heading(Aircraft a)
@@ -489,7 +841,7 @@ namespace NoPilotPlus
 
         private static void WriteCsv(string path, List<AirframeProfile> rows)
         {
-            var sb = new StringBuilder("name,key,measured,style,mass_kg,thrust_N,thrust_to_weight,wing_area_m2,wing_loading,corner_ms,max_speed_ms,g_limit,vectoring,guns,missile_range_m,sustained_turn_dps,peak_turn_dps,turn_bleed_ms2,accel_ms2,roll_dps,slow_pitch_dps,peak_g,notes\n");
+            var sb = new StringBuilder("name,key,measured,style,mass_kg,thrust_N,thrust_to_weight,wing_area_m2,wing_loading,corner_ms,max_speed_ms,g_limit,vectoring,guns,missile_range_m,sustained_turn_dps,peak_turn_dps,turn_bleed_ms2,accel_ms2,roll_dps,slow_pitch_dps,peak_g,notes,status,attempts,corner_tested_ms,max_turn_aoa_deg,departs\n");
             foreach (var p in rows)
             {
                 sb.AppendLine(string.Join(",", new object[]
@@ -497,6 +849,7 @@ namespace NoPilotPlus
                     Q(p.Name), Q(p.Key), p.Measured, p.Style, F(p.Mass), F(p.Thrust), F(p.ThrustToWeight, "0.000"), F(p.WingArea), F(p.WingLoading),
                     F(p.CornerSpeed), F(p.MaxSpeed), F(p.GLimit), p.Vectoring, p.Guns, F(p.MissileRange), F(p.SustainedTurn, "0.0"), F(p.PeakTurn, "0.0"),
                     F(p.TurnBleed, "0.0"), F(p.Accel, "0.0"), F(p.RollRate), F(p.SlowPitch), F(p.PeakG, "0.0"), Q(p.Notes),
+                    Q(p.Measured ? "ok" : (p.Issue ?? "not measured")), p.Attempts, F(p.CornerTested, "0"), F(p.MaxTurnAoA, "0.0"), p.Departs,
                 }));
             }
             File.WriteAllText(path, sb.ToString());

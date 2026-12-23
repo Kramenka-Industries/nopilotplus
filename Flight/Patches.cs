@@ -88,7 +88,7 @@ namespace NoPilotPlus
             Interop.Reset();
         }
 
-        private static bool ConfigLooksLikeAi(Aircraft a) => a != null && a.IsServer && a.Player == null && !a.disabled;
+        private static bool ConfigLooksLikeAi(Aircraft a) => Api.IsAi(a);
 
         private static void FilterInputsPostfix(Aircraft __instance)
         {

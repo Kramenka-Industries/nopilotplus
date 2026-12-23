@@ -98,7 +98,7 @@ namespace NoPilotPlus
             try
             {
                 var a = Api.AircraftOf(__instance);
-                if (a == null || !Masks.TryGetValue(a, out var st)) return;
+                if (a == null || Survey.IsSubject(a) || !Masks.TryGetValue(a, out var st)) return;
                 evadeDestination = new Vector3(st.Point.x, st.Point.y + Threat.CoverHeight, st.Point.z).ToGlobalPosition();
                 Api.SteerTo(__instance, evadeDestination, Threat.CoverHeight);
             }
