@@ -33,6 +33,9 @@ namespace NoPilotPlus
         /// <summary>Speed the survey actually used for the corner-speed tests (0 for profiles written before it was recorded).</summary>
         public float CornerTested;
 
+        /// <summary>Fixed g cap the survey used for the turn trial (reported in the CSV; not part of the stored flight model).</summary>
+        [JsonIgnore] public float TurnCapG;
+
         /// <summary>Why a survey attempt was rejected (kept out of the store and reported in the survey CSV).</summary>
         [JsonIgnore] public string Issue;
 
@@ -451,7 +454,8 @@ namespace NoPilotPlus
             if (p.PeakTurn < p.SustainedTurn * 0.85f || p.PeakTurn > 60f) { why = $"peak turn {p.PeakTurn:0.0} deg/s inconsistent with sustained {p.SustainedTurn:0.0}"; return false; }
             if (p.TurnBleed < -12f || p.TurnBleed > 30f) { why = $"turn bleed {p.TurnBleed:0.0} m/s2 out of range"; return false; }
             if (p.Accel < -6f || p.Accel > 25f) { why = $"accel {p.Accel:0.0} m/s2 implausible"; return false; }
-            if (p.RollRate < 1f || p.RollRate > 400f) { why = $"roll rate {p.RollRate:0} deg/s out of range"; return false; }
+            // The fly-by-wire roll limits go up to 10 rad/s (573 deg/s); anything below 600 is within the game's range.
+            if (p.RollRate < 1f || p.RollRate > 600f) { why = $"roll rate {p.RollRate:0} deg/s out of range"; return false; }
             if (p.SlowPitch < 0f || p.SlowPitch > 300f) { why = $"slow pitch {p.SlowPitch:0} deg/s out of range"; return false; }
             if (p.Departs) { why = $"departed in the turn (AoA {p.MaxTurnAoA:0} vs limit {p.AlphaLimit:0})"; return false; }
             if (p.MaxTurnAoA > p.AlphaLimit + 15f) { why = $"AoA {p.MaxTurnAoA:0} ran past the limit {p.AlphaLimit:0}"; return false; }
@@ -542,9 +546,26 @@ namespace NoPilotPlus
             }
             foreach (var r in results)
             {
-                if (!r.Measured) Estimate(r);
-                Derive(r);
-                log?.Invoke($"survey: {r.Name}: {(r.Measured ? r.Style : "NOT MEASURED (" + r.Issue + "); estimated " + r.Style)}. {r.Notes}");
+                if (r.Measured)
+                {
+                    Derive(r);
+                    log?.Invoke($"survey: {r.Name}: {r.Style}. {r.Notes}");
+                    continue;
+                }
+                // A failed or missing airframe keeps the trial's own numbers (for the CSV) and gets its tactics from
+                // the estimate, made on a copy so the reported measurements are not overwritten by estimates.
+                var est = CopyStatic(r);
+                Estimate(est);
+                Derive(est);
+                r.Style = est.Style;
+                r.HuntRateScale = est.HuntRateScale;
+                r.EnergyFloor = est.EnergyFloor;
+                r.ExtendAndReengage = est.ExtendAndReengage;
+                r.BreakEarly = est.BreakEarly;
+                r.PostStallSuits = est.PostStallSuits;
+                r.JoustAverse = est.JoustAverse;
+                r.Notes = est.Notes;
+                log?.Invoke($"survey: {r.Name}: NOT MEASURED ({r.Issue}); estimated {r.Style}. {r.Notes}");
             }
             if (good.Count == 0)
             {
@@ -559,6 +580,19 @@ namespace NoPilotPlus
         }
 
         private static string _lastFit;
+
+        /// <summary>A copy of an airframe's static and trial fields, for estimating tactics without touching the trial's numbers.</summary>
+        private static AirframeProfile CopyStatic(AirframeProfile r)
+        {
+            return new AirframeProfile
+            {
+                Key = r.Key, Name = r.Name, Mass = r.Mass, Thrust = r.Thrust, ThrustToWeight = r.ThrustToWeight,
+                WingArea = r.WingArea, WingLoading = r.WingLoading, CornerSpeed = r.CornerSpeed, MaxSpeed = r.MaxSpeed,
+                GLimit = r.GLimit, Vectoring = r.Vectoring, Propeller = r.Propeller, RelaxedStability = r.RelaxedStability,
+                Guns = r.Guns, MissileRange = r.MissileRange, AntiAir = r.AntiAir, AlphaLimit = r.AlphaLimit,
+                FbwGLimit = r.FbwGLimit, FbwRollRate = r.FbwRollRate, Measured = false, Departs = r.Departs,
+            };
+        }
 
         private static float Median(List<float> sorted)
         {

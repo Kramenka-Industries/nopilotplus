@@ -346,22 +346,26 @@ NoCampaign side: `Source/Commander/NoCampaignApi.cs` (public, versioned, read-on
   `Pilot.Pilot_OnAeroInputsApplied`, pilot g damage and pilot state changes are held off), waits for ignition and
   for every engine's RPM ratio to reach 0.85 (turbines take seconds to spool; `TurbineEngine.GetThrust` is 0 by
   design; jets register in `Aircraft.engineStates`, propellers in `Aircraft.engines`, so both lists are read) and
-  flies it with the mod's own rate controller. Each trial is capped by the airframe's own g limit and the structure
-  governor (`Survey.SafeG`, with joint readings taken each step and reset spikes skipped), eases its pull off as
-  the measured joint load passes 50% of the break load, has a hard AoA limiter, is aborted on damage, departure,
-  loss or nearby traffic and retried up to three times at a new
-  safe point; the survey aborts without touching the store if the mission ends or spawning fails three times in a
-  row: acceleration from the tested corner speed (clamped to 0.98x top speed), sustained and peak turn, turn bleed,
-  peak g, highest AoA, peak roll rate (3 s with the high-speed roll reduction bypassed) and low-speed pitch
-  authority. Speed resets move every part's rigidbody together and clear the velocity history (no g spike); peak
-  readings ignore the first 0.5 s. `Profiles.Plausible` rejects implausible trials before loading, fitting or
-  saving; `Profiles.SaveSurvey` writes nothing with no valid measurements, keeps an existing good store entry for
-  a failed airframe, estimates unmeasured types, derives tactics for all, and only with at least 7 valid
-  measurements refits the estimator (from the reference defaults, outlier-trimmed, R²/sign gated, fit summary stored
-  in the JSON) and the fleet thresholds (`-nppOnly` merges and keeps them), writes
+  flies it with the mod's own rate controller. The turn trial's g cap is computed once at the tested corner speed
+  (the airframe's own stock/FBW g limit, or 75% of the measured structural break g at that speed, whichever is
+  lower) and stays fixed for the trial (`Survey.SafeG`); the throttle holds the corner speed; the turn is aborted
+  if the measured joint load passes 90% of the break load (never silently eased) and has a hard AoA limiter. It is
+  aborted on damage, departure, loss or nearby traffic and retried up to three times at a new safe point; the
+  survey aborts without touching the store if the mission ends or spawning fails three times in a row:
+  acceleration from the tested corner speed (clamped to 0.98x top speed), sustained and peak turn (sustained read
+  from the last 3 s of a 9 s turn once the rate and speed have settled), turn bleed over that window, peak g
+  (signed load along the cockpit up axis, from 1 s in), highest AoA, peak roll rate (3 s with the high-speed roll
+  reduction bypassed) and low-speed pitch authority (only a runaway past 80 deg AoA aborts it: going past the AoA
+  limit is the result being measured). Speed resets move every part's rigidbody together and clear the velocity
+  history (no g spike). `Profiles.Plausible` rejects implausible trials before loading, fitting or saving (roll up
+  to 600 deg/s, within the game's FBW range); `Profiles.SaveSurvey` writes nothing with no valid measurements, keeps
+  an existing good store entry for a failed airframe, gives failed airframes their tactics from an estimate on a
+  copy (so the CSV shows what the trial actually measured), and only with at least 7 valid measurements refits the
+  estimator (from the reference defaults, outlier-trimmed, R²/sign gated, fit summary stored in the JSON) and the
+  fleet thresholds (`-nppOnly` merges and keeps them), writes
   `BepInEx/config/NoPilotPlus/airframe-profiles.json` and a CSV (`airframe-survey.csv`, with status/attempts/test
-  conditions) plus `survey.log` in the output folder (`NoPilotPlus-survey` under the game root by default), and the
-  game quits.
+  conditions/turn cap) plus `survey.log` in the output folder (`NoPilotPlus-survey` under the game root by
+  default), re-checks the one-shot config switch after the run, and the game quits.
 - `just survey [only]` — launches the game into Free Flight with the survey flags.
 - `Profiles` (Phase 1) already loads the store: a surveyed airframe uses its measured numbers instead of the
   estimates, and anything not surveyed keeps working on the estimator.

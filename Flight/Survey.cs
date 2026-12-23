@@ -46,6 +46,8 @@ namespace NoPilotPlus
         private static AirframeProfile _profile;
         private static Func<Aircraft, (Vector3 omega, float throttle)> _control;
         private static float _alpha = 25f, _prevAoa, _nextDiag, _rollRate = 5f;
+        private static float _gLimit = 9f;          // fixed per-trial g cap at the tested corner speed
+        private static float _corner = 180f;        // tested corner speed (m/s), for the turn test's throttle hold
         private static bool _verbose;
         private static bool _running;
         private static Action<string> _log;
@@ -85,17 +87,38 @@ namespace NoPilotPlus
         }
 
         /// <summary>
-        /// The g a survey trial may pull: the airframe's own g limit (stock and fly-by-wire, whichever is lower) and
-        /// the structure governor's safe g, so a test never tears the airframe and the measurement stays inside the
-        /// airframe's flight envelope.
+        /// The g the controller may pull during the current trial: fixed for the whole trial at the value computed
+        /// at the tested corner speed (the airframe's own g limit and 0.85 of the measured structural break g at
+        /// that speed). It deliberately does not fall as speed drops: a cap that shrinks with speed turns the turn
+        /// test into a decaying transient instead of a steady maximum-rate turn.
         /// </summary>
-        internal static float SafeG(Aircraft a)
+        internal static float SafeG(Aircraft a) => _gLimit;
+
+        /// <summary>
+        /// Fixed g cap for a trial: the lower of the stock and fly-by-wire g limits and 85% of the measured
+        /// structural break g at the tested corner speed (falling back to the g limit's own 1.5x estimate when the
+        /// structure has not been measured yet).
+        /// </summary>
+        private static float ComputeTurnCap(Aircraft a, AirframeProfile p, float corner)
         {
-            var p = _profile;
-            if (p == null) return 9f;
-            float lim = p.GLimit > 1f ? p.GLimit : 9f;
-            if (p.FbwGLimit > 1f) lim = Mathf.Min(lim, p.FbwGLimit);
-            return Mathf.Max(1.5f, Mathf.Min(lim, Stress.SafeG(a, p)));
+            float lim = p != null && p.GLimit > 1f ? p.GLimit : 9f;
+            if (p != null && p.FbwGLimit > 1f) lim = Mathf.Min(lim, p.FbwGLimit);
+            float br = Stress.BreakAt(a, corner);
+            if (br > 0f) lim = Mathf.Min(lim, br * 0.75f);
+            else if (p != null) lim = Mathf.Min(lim, p.GLimit * 1.5f * 0.75f);
+            return Mathf.Max(2f, lim);
+        }
+
+        /// <summary>Signed load factor: the acceleration measured along the cockpit's up axis (positive = pushing the pilot into the seat).</summary>
+        private static float LoadG(Aircraft a)
+        {
+            try
+            {
+                var rb = a.CockpitRB() != null ? a.CockpitRB() : a.rb;
+                float g = Vector3.Dot(a.accel, rb.transform.up);
+                return float.IsNaN(g) || float.IsInfinity(g) ? 0f : g;
+            }
+            catch { return 0f; }
         }
 
         internal static void Apply(Harmony harmony)
@@ -254,14 +277,39 @@ namespace NoPilotPlus
                     Log($"survey: still waiting (game state {GameManager.gameState}, mission running {(MissionManager.IsRunning ? "yes" : "no")})");
             }
             Notify("flight-test survey active - starting measurements in 8 s");
+            RecheckSwitchCleared();
             yield return new WaitForSecondsRealtime(8f);
 
             bool noQuit = Environment.GetCommandLineArgs().Any(a => a.Equals("-nppNoQuit", StringComparison.OrdinalIgnoreCase)) ||
                           (Settings.SurveyNoQuit != null && Settings.SurveyNoQuit.Value);
             yield return Run(outDir, only);
+            RecheckSwitchCleared();
             try { File.WriteAllText(Path.Combine(outDir, "ALL-DONE.txt"), DateTime.Now.ToString("O")); } catch { /* best effort */ }
             yield return new WaitForSecondsRealtime(1f);
             if (!noQuit) Application.Quit();
+        }
+
+        /// <summary>
+        /// Re-checks the one-shot switch after a run (Configuration Manager re-saves the config and can put the tick
+        /// back): if it is on disk again it is cleared again so the next mission does not start another survey.
+        /// </summary>
+        private static void RecheckSwitchCleared()
+        {
+            try
+            {
+                if (Settings.SurveyRun != null && Settings.SurveyRun.Value)
+                {
+                    Settings.SurveyRun.Value = false;
+                    Plugin.Instance.Config.Save();
+                }
+                string path = Plugin.Instance.Config.ConfigFilePath;
+                if (string.IsNullOrEmpty(path) || !File.Exists(path)) return;
+                string text = File.ReadAllText(path);
+                if (!text.Contains("RunOnNextMission = true")) return;
+                File.WriteAllText(path, text.Replace("RunOnNextMission = true", "RunOnNextMission = false"));
+                Log("survey: cleared RunOnNextMission again (it was switched back on during the run).");
+            }
+            catch (Exception ex) { Log("survey: could not re-verify the config switch: " + ex.Message); }
         }
 
         // ---- the survey -----------------------------------------------------------------------------
@@ -373,9 +421,11 @@ namespace NoPilotPlus
                     _profile = p;
                     _alpha = Mathf.Max(8f, p.AlphaLimit);
                     _prevAoa = 0f;
+                    _corner = corner;
+                    _gLimit = 9f; // fixed per trial in PhaseTurn, once the structure has been measured
                     _rollRate = Mathf.Clamp(p.FbwRollRate > 0.5f ? p.FbwRollRate : 5f, 1.5f, 10f);
                     if (_verbose)
-                        Log($"  {p.Name} attempt {attempt}: corner {corner:0} (static {p.CornerSpeed:0}, max {p.MaxSpeed:0}) alpha {_alpha:0.0} g cap {SafeG(a):0.0} roll {_rollRate:0.00} rad/s simple {a.simplePhysics}");
+                        Log($"  {p.Name} attempt {attempt}: corner {corner:0} (static {p.CornerSpeed:0}, max {p.MaxSpeed:0}) alpha {_alpha:0.0} roll {_rollRate:0.00} rad/s simple {a.simplePhysics}");
 
                     _control = Level;
                     _trialActive = true;
@@ -599,24 +649,58 @@ namespace NoPilotPlus
 
         private static IEnumerator PhaseTurn(Aircraft a, AirframeProfile p, float corner)
         {
+            // One fixed g cap for the whole trial: the airframe's g limit or 75% of its measured structural break g
+            // at the corner speed (whichever is lower). The cap does not shrink as speed changes, so the test measures
+            // the steady turn the airframe can actually hold, not a decaying pull.
+            _gLimit = ComputeTurnCap(a, p, corner);
+            p.TurnCapG = _gLimit;
+            Log(string.Format(CultureInfo.InvariantCulture,
+                "  {0} turn cap {1:0.0} g at corner {2:0} m/s (limits {3:0.0} g / fbw {4:0.0} g, measured break {5:0.0} g)",
+                p.Name, _gLimit, corner, p.GLimit, p.FbwGLimit, Stress.BreakAt(a, corner)));
             SetSpeed(a, corner);
             _control = MaxTurn;
             _prevAoa = 0f;
-            float start = Time.time, startAlt = a.radarAlt, lastHeading = Heading(a), peakRate = 0f, peakG = 0f, sumRate = 0f, maxAoa = 0f;
+            float start = Time.time, startAlt = a.radarAlt, lastHeading = Heading(a);
+            float peakRate = 0f, peakG = 0f, sumRate = 0f, maxAoa = 0f;
+            float vStart = corner, vEnd = corner;
+            bool sampling = false;
+            float sampleStart = 0f;
             int samples = 0;
             _nextDiag = 0f;
-            while (Time.time - start < 8f)
+            const float SettleTime = 6f; // the sustained turn is read from the last 3 s, once rate and speed have settled
+            const float TotalTime = 9f;
+            while (Time.time - start < TotalTime)
             {
                 yield return new WaitForFixedUpdate();
                 if (!Alive(a, out string why)) { _fail = why; yield break; }
+                float stress = Stress.StressOf(a);
+                if (stress > 0.9f)
+                {
+                    _fail = string.Format(CultureInfo.InvariantCulture, "structure limit in the turn ({0:P0} joint load at {1:0.0} g)", stress, LoadG(a));
+                    yield break;
+                }
                 float h = Heading(a);
                 float dh = Mathf.Abs(Mathf.DeltaAngle(lastHeading, h));
                 lastHeading = h;
                 float rate = dh / Mathf.Max(1e-4f, Time.fixedDeltaTime);
                 float aoa = Api.AoA(a);
+                float speed = a.rb.linearVelocity.magnitude;
                 maxAoa = Mathf.Max(maxAoa, aoa);
-                if (Time.time - start > 0.5f) { peakRate = Mathf.Max(peakRate, rate); peakG = Mathf.Max(peakG, a.gForce); }
-                if (Time.time - start > 2f) { sumRate += rate; samples++; }
+                if (Time.time - start > 1f)
+                {
+                    peakRate = Mathf.Max(peakRate, rate);
+                    peakG = Mathf.Max(peakG, Mathf.Max(0f, LoadG(a)));
+                }
+                // Sustained samples come from the settled window at the end of the run: the entry roll-in and the
+                // initial speed decay are over by then, and the throttle hold keeps the speed at the tested corner
+                // speed where the airframe can hold it.
+                if (Time.time - start > SettleTime)
+                {
+                    if (!sampling) { sampling = true; sampleStart = Time.time; vStart = speed; }
+                    sumRate += rate;
+                    samples++;
+                    vEnd = speed;
+                }
                 if (maxAoa > _alpha + 15f)
                 {
                     p.MaxTurnAoA = maxAoa;
@@ -628,20 +712,25 @@ namespace NoPilotPlus
                 if (_verbose && Time.time - start >= _nextDiag)
                 {
                     _nextDiag = Time.time - start + 1f;
-                    Log($"  {p.Name} turn: rate {rate:0.0} {Diag(a)}");
+                    Log(string.Format(CultureInfo.InvariantCulture, "  {0} turn: spd {1:0} rate {2:0.0} g {3:0.0} cap {4:0.0} {5}", p.Name, speed, rate, LoadG(a), _gLimit, Diag(a)));
                 }
             }
             p.SustainedTurn = samples > 0 ? sumRate / samples : 0f;
             p.PeakTurn = peakRate;
-            p.TurnBleed = (corner - a.rb.linearVelocity.magnitude) / 8f;
+            float dt = Mathf.Max(0.1f, Time.time - sampleStart);
+            p.TurnBleed = samples > 0 ? (vStart - vEnd) / dt : 0f;
             p.PeakG = peakG;
             p.MaxTurnAoA = maxAoa;
             p.Departs = maxAoa > _alpha + 15f;
-            if (p.SustainedTurn < 1f || p.PeakTurn < 1f) _fail = "turn test produced no turn";
+            if (samples < 20 || p.SustainedTurn < 1f || p.PeakTurn < 1f)
+                _fail = string.Format(CultureInfo.InvariantCulture,
+                    "turn test gave no settled turn ({0} samples, end speed {1:0} m/s of {2:0})", samples, a.rb.linearVelocity.magnitude, corner);
         }
 
         private static IEnumerator PhaseRoll(Aircraft a, AirframeProfile p, float corner)
         {
+            // Roll and pitch tests are not structure-limited turns: cap only by the airframe's own g limit.
+            _gLimit = Mathf.Max(2f, Mathf.Min(p.GLimit > 1f ? p.GLimit : 9f, p.FbwGLimit > 1f ? p.FbwGLimit : 9f));
             float speed = Mathf.Clamp(corner * 1.1f, 60f, Mathf.Max(80f, p.MaxSpeed * 0.98f));
             _control = Level;
             SetSpeed(a, speed);
@@ -677,6 +766,7 @@ namespace NoPilotPlus
 
         private static IEnumerator PhaseSlowPitch(Aircraft a, AirframeProfile p, float corner)
         {
+            _gLimit = Mathf.Max(2f, Mathf.Min(p.GLimit > 1f ? p.GLimit : 9f, p.FbwGLimit > 1f ? p.FbwGLimit : 9f));
             float speed = Mathf.Max(50f, corner * 0.5f);
             _control = Level;
             SetSpeed(a, speed);
@@ -693,7 +783,9 @@ namespace NoPilotPlus
                 if (!Alive(a, out why)) { _fail = why; yield break; }
                 var rb = a.CockpitRB() != null ? a.CockpitRB() : a.rb;
                 peak = Mathf.Max(peak, Mathf.Abs(rb.transform.InverseTransformDirection(rb.angularVelocity).x) * Mathf.Rad2Deg);
-                if (Api.AoA(a) > _alpha + 30f) { _fail = "departed in slow pitch"; yield break; }
+                // Post-stall authority is what this test measures: an airframe that pitches past its AoA limit (and
+                // keeps pitching) is the interesting result, so only a runaway past 80 deg is a lost trial.
+                if (Api.AoA(a) > Mathf.Max(80f, _alpha + 50f)) { _fail = "departed in slow pitch"; yield break; }
                 if (a.radarAlt < startAlt - 1200f) { _fail = "slow pitch descended"; yield break; }
             }
             p.SlowPitch = peak;
@@ -764,16 +856,15 @@ namespace NoPilotPlus
             _prevAoa = aoa;
             float want = Mathf.Max(8f, _alpha - 1f);
             float speed = Mathf.Max(30f, a.rb.linearVelocity.magnitude);
-            float ff = Mathf.Max(0f, a.gForce) * 9.81f / speed;
+            float ff = Mathf.Max(0f, LoadG(a)) * 9.81f / speed;
             float pull = ff + 0.08f * (want - aoa) - 0.03f * aoaRate;
             if (aoa > _alpha - 0.5f) pull = Mathf.Min(pull, Mathf.Max(0f, (want - aoa) * 0.15f));
             if (aoa > _alpha + 1.5f) pull = Mathf.Min(pull, -0.3f);
-            // Back the pull off as the measured joint load approaches the break point: the g cap alone reacts a
-            // step late on an airframe whose structure is weaker than its g limit (the survey must not tear it).
-            float stress = Stress.StressOf(a);
-            if (stress > 0.5f) pull *= Mathf.Lerp(1f, 0.15f, Mathf.InverseLerp(0.5f, 0.75f, stress));
             pull = Mathf.Clamp(pull, -1f, 3f);
-            return (roll + tr.right * -pull, 1f);
+            // Hold the tested corner speed: full power below it, idle above it (the g cap is fixed for the whole
+            // trial by Survey.SafeG, so the turn can be flown at a steady rate instead of decaying as speed rises).
+            float throttle = speed < _corner ? 1f : 0f;
+            return (roll + tr.right * -pull, throttle);
         }
 
         private static (Vector3, float) Roll(Aircraft a)
@@ -1045,7 +1136,7 @@ namespace NoPilotPlus
 
         private static void WriteCsv(string path, List<AirframeProfile> rows)
         {
-            var sb = new StringBuilder("name,key,measured,style,mass_kg,thrust_N,thrust_to_weight,wing_area_m2,wing_loading,corner_ms,max_speed_ms,g_limit,vectoring,guns,missile_range_m,sustained_turn_dps,peak_turn_dps,turn_bleed_ms2,accel_ms2,roll_dps,slow_pitch_dps,peak_g,notes,status,attempts,corner_tested_ms,max_turn_aoa_deg,departs\n");
+            var sb = new StringBuilder("name,key,measured,style,mass_kg,thrust_N,thrust_to_weight,wing_area_m2,wing_loading,corner_ms,max_speed_ms,g_limit,vectoring,guns,missile_range_m,sustained_turn_dps,peak_turn_dps,turn_bleed_ms2,accel_ms2,roll_dps,slow_pitch_dps,peak_g,notes,status,attempts,corner_tested_ms,max_turn_aoa_deg,departs,turn_cap_g\n");
             foreach (var p in rows)
             {
                 sb.AppendLine(string.Join(",", new object[]
@@ -1053,7 +1144,7 @@ namespace NoPilotPlus
                     Q(p.Name), Q(p.Key), p.Measured, p.Style, F(p.Mass), F(p.Thrust), F(p.ThrustToWeight, "0.000"), F(p.WingArea), F(p.WingLoading),
                     F(p.CornerSpeed), F(p.MaxSpeed), F(p.GLimit), p.Vectoring, p.Guns, F(p.MissileRange), F(p.SustainedTurn, "0.0"), F(p.PeakTurn, "0.0"),
                     F(p.TurnBleed, "0.0"), F(p.Accel, "0.0"), F(p.RollRate), F(p.SlowPitch), F(p.PeakG, "0.0"), Q(p.Notes),
-                    Q(p.Measured ? "ok" : (p.Issue ?? "not measured")), p.Attempts, F(p.CornerTested, "0"), F(p.MaxTurnAoA, "0.0"), p.Departs,
+                    Q(p.Measured ? "ok" : (p.Issue ?? "not measured")), p.Attempts, F(p.CornerTested, "0"), F(p.MaxTurnAoA, "0.0"), p.Departs, F(p.TurnCapG, "0.0"),
                 }));
             }
             File.WriteAllText(path, sb.ToString());

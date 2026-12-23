@@ -61,6 +61,18 @@ namespace NoPilotPlus
             return Mathf.Max(MinG, g);
         }
 
+        /// <summary>
+        /// Estimated g at which the weakest joint goes at a given speed (m/s), from the measured structure model;
+        /// 0 when nothing has been measured (simple physics, or no joint has been loaded yet). Used by the
+        /// flight-test survey to set one fixed g cap for the turn trial at the tested corner speed.
+        /// </summary>
+        internal static float BreakAt(Aircraft aircraft, float speed)
+        {
+            if (aircraft == null || aircraft.simplePhysics) return 0f;
+            if (!Structures.TryGetValue(aircraft, out var s)) return 0f;
+            return s.BreakAt(speed);
+        }
+
         /// <summary>The stock g limit plus margin for a dive pull-out: 95% of breaking g (5-9 g), eased if a joint is loaded.</summary>
         internal static float RushG(Aircraft aircraft)
         {
