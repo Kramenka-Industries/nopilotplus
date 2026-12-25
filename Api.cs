@@ -53,10 +53,24 @@ namespace NoPilotPlus
 
         /// <summary>The fly-by-wire's load-factor limit (g), or 0 if it could not be read.</summary>
         internal static float GLimit(ControlsFilter.FlyByWire fbw) => fbw != null && GLimitRef != null ? GLimitRef(fbw) : 0f;
-        internal static void SetGLimit(ControlsFilter.FlyByWire fbw, float value) { if (fbw != null && GLimitRef != null) GLimitRef(fbw) = value; }
+
+        /// <summary>
+        /// Sets the load-factor limit (g). A non-finite value is ignored: the game's fly-by-wire would multiply it
+        /// into its pitch target and write a NaN control input every step (logged as "pitch is infinity" on every
+        /// network snapshot), so a bad estimate must leave the stock limit in place.
+        /// </summary>
+        internal static void SetGLimit(ControlsFilter.FlyByWire fbw, float value)
+        {
+            if (fbw != null && GLimitRef != null && !float.IsNaN(value) && !float.IsInfinity(value)) GLimitRef(fbw) = value;
+        }
 
         internal static float AlphaLimit(ControlsFilter.FlyByWire fbw) => fbw != null && AlphaLimitRef != null ? AlphaLimitRef(fbw) : 0f;
-        internal static void SetAlphaLimit(ControlsFilter.FlyByWire fbw, float value) { if (fbw != null && AlphaLimitRef != null) AlphaLimitRef(fbw) = value; }
+
+        /// <summary>Sets the AoA limiter (deg); a non-finite value is ignored, see <see cref="SetGLimit"/>.</summary>
+        internal static void SetAlphaLimit(ControlsFilter.FlyByWire fbw, float value)
+        {
+            if (fbw != null && AlphaLimitRef != null && !float.IsNaN(value) && !float.IsInfinity(value)) AlphaLimitRef(fbw) = value;
+        }
 
         internal static float RollLimit(ControlsFilter.FlyByWire fbw) => fbw != null && RollLimitRef != null ? RollLimitRef(fbw) : 0f;
 

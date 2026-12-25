@@ -131,6 +131,12 @@ namespace NoPilotPlus
                 Diagnostics.Warn("step:" + __instance.GetInstanceID(),
                     $"Flight step failed for {(__instance.definition != null ? __instance.definition.unitName : __instance.name)} (handed back to the stock AI): {ex}");
             }
+            finally
+            {
+                // Whatever the stock fly-by-wire, the AI or a module above left in the inputs, a non-finite value
+                // must not reach the network snapshot (the game logs it as "pitch is infinity" every snapshot).
+                Controller.Sanitize(__instance);
+            }
         }
 
         /// <summary>
@@ -156,6 +162,9 @@ namespace NoPilotPlus
                 if (governor)
                 {
                     float safe = Stress.SafeG(aircraft, profile);
+                    // A NaN estimate (a measurement that has gone bad) must leave the stock limit, not poison the
+                    // fly-by-wire: Mathf.Max/Mathf.Clamp pass a NaN straight through.
+                    if (float.IsNaN(safe) || float.IsInfinity(safe)) safe = stock;
                     g = Mathf.Min(g, Mathf.Max(3f, safe));
                     // Lift the g limit only in an ordinary turn with energy in hand. Never during a missile defence:
                     // the stock evade already pulls at full effort, and a higher limit there bleeds the jet to a stall.

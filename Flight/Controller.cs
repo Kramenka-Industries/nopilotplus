@@ -80,6 +80,34 @@ namespace NoPilotPlus
         }
 
         /// <summary>
+        /// True when the value is a usable number. Nothing non-finite may be left in the control inputs: the game
+        /// compresses them into half floats for its network snapshot and reads a NaN back as infinity, logging
+        /// "pitch is infinity" for every snapshot (a flood that also stalls the game, the log is written
+        /// synchronously).
+        /// </summary>
+        private static bool Finite(float v) => !float.IsNaN(v) && !float.IsInfinity(v);
+        private static bool Finite(Vector3 v) => Finite(v.x) && Finite(v.y) && Finite(v.z);
+
+        /// <summary>
+        /// Replaces a non-finite value in an aircraft's control inputs with a neutral one. Run for every AI aircraft
+        /// each physics step, also when the mod is not steering it: the game's own fly-by-wire and AI run before
+        /// this hook and write a NaN on when the simulation state itself has gone bad (an exploded rigidbody, a
+        /// lost transform after a part detaches), and the mod's aircraft are its responsibility until the snapshot.
+        /// </summary>
+        internal static void Sanitize(Aircraft a)
+        {
+            if (a == null) return;
+            var inputs = a.GetInputs();
+            if (inputs == null) return;
+            if (!Finite(inputs.pitch)) inputs.pitch = 0f;
+            if (!Finite(inputs.yaw)) inputs.yaw = 0f;
+            if (!Finite(inputs.roll)) inputs.roll = 0f;
+            if (!Finite(inputs.throttle)) inputs.throttle = 0f;
+            if (!Finite(inputs.brake)) inputs.brake = 0f;
+            if (!Finite(inputs.customAxis1)) inputs.customAxis1 = 0f;
+        }
+
+        /// <summary>
         /// Flies the given world angular velocity: body-rate targets, then surface commands with the game's
         /// fly-by-wire signs (pitch and yaw = -K (rate - target), roll = +K (rate - target)), blended over what the AI
         /// asked for by <paramref name="k"/> (1 = all ours). Also used by the flight-test survey.
@@ -90,11 +118,18 @@ namespace NoPilotPlus
             var inputs = a.GetInputs();
             if (inputs == null) return;
             Rigidbody rb = a.CockpitRB() ?? a.rb;
+            if (rb == null) return;
             Transform tr = rb.transform;
+            // A non-finite command (a NaN from a state that has already blown up) is flown as wings level rather
+            // than written on to the surfaces; see Sanitize.
+            if (!Finite(omega)) omega = Vector3.zero;
+            if (!Finite(throttle)) throttle = 0f;
+            k = Finite(k) ? Mathf.Clamp01(k) : 1f;
             Vector3 target = tr.InverseTransformDirection(omega);
             bool survey = Survey.IsSubject(a);
             float rollCap = survey ? 10f : 5f;
             target = new Vector3(Mathf.Clamp(target.x, -3f, 3f), Mathf.Clamp(target.y, -2f, 2f), Mathf.Clamp(target.z, -rollCap, rollCap));
+            if (!Finite(target)) target = Vector3.zero; // Mathf.Clamp lets a NaN from a broken transform straight through
 
             float fast = a.rb.linearVelocity.magnitude;
             // Predictive g cap: pitch rate times speed is the load, so cap the commanded rate at the one that makes a
@@ -110,6 +145,7 @@ namespace NoPilotPlus
                 float allowed = survey ? Survey.SafeG(a)
                     : emergency ? Stress.RushG(a)
                     : Stress.SafeG(a, Settings.AirframeProfiles.Value ? Profiles.For(a) : null);
+                if (!Finite(allowed)) allowed = 3f;
                 float maxRate = allowed * 9.81f / Mathf.Max(fast, 40f);
                 target.x = Mathf.Clamp(target.x, -maxRate, maxRate);
             }
@@ -128,13 +164,15 @@ namespace NoPilotPlus
             }
 
             Vector3 rate = tr.InverseTransformDirection(rb.angularVelocity);
+            if (!Finite(rate)) rate = Vector3.zero;
             float pitch = Mathf.Clamp(-3f * (rate.x - target.x), -1f, 1f);
             float yaw = Mathf.Clamp(-3f * (rate.y - target.y), -yawAuthority, yawAuthority);
             float rollCmd = Mathf.Clamp(1.2f * (rate.z - target.z), -1f, 1f);
-            inputs.pitch = Mathf.Lerp(inputs.pitch, pitch, k);
-            inputs.yaw = Mathf.Lerp(inputs.yaw, yaw, k);
-            inputs.roll = Mathf.Lerp(inputs.roll, rollCmd, k);
-            inputs.throttle = Mathf.Lerp(inputs.throttle, throttle, k);
+            // Blend from the input the AI and fly-by-wire left, but never from a NaN: Lerp of a NaN stays NaN.
+            inputs.pitch = Mathf.Lerp(Finite(inputs.pitch) ? inputs.pitch : 0f, pitch, k);
+            inputs.yaw = Mathf.Lerp(Finite(inputs.yaw) ? inputs.yaw : 0f, yaw, k);
+            inputs.roll = Mathf.Lerp(Finite(inputs.roll) ? inputs.roll : 0f, rollCmd, k);
+            inputs.throttle = Mathf.Lerp(Finite(inputs.throttle) ? inputs.throttle : 0f, Mathf.Clamp01(throttle), k);
         }
 
         private static string Name(Aircraft a)

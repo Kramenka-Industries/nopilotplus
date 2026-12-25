@@ -63,6 +63,12 @@ Files and responsibilities:
     rates (pitch ±3, yaw ±2, roll ±5 rad/s), cap pitch by `SafeG * 9.81 / speed` while the wing flies (AoA < 25°)
     or always above 170 m/s, slow the rudder and roll above 170 m/s with dynamic pressure, then proportional
     surface commands with the game's signs (pitch/yaw `-3 (rate - target)`, roll `+1.2 (rate - target)`).
+  - `Sanitize(a)`: replaces a non-finite control input with a neutral one; called in the `finally` of the
+    `FilterInputs` postfix for every AI aircraft, also when the mod is not steering it. The game compresses the
+    inputs into half floats for its network snapshot and reads a NaN back as infinity, logging `pitch is infinity`
+    for every snapshot (the game's own fly-by-wire/AI leave that NaN when the simulation state has gone bad);
+    `ApplyRates` never writes one (a non-finite command or angular velocity is flown wings level) and
+    `SetGLimit`/`SetAlphaLimit` ignore a non-finite limit so the fly-by-wire cannot be poisoned either.
   - `Turn(from, to, gain, max)` axis-angle turn, `KeepUp` roll-to-level, `FlatOf`, `BankAngle`, `AoA`, `PullUp`.
   - `Hook(a)` (called from the `FilterInputs` postfix): ground-rush pull-up for combat AI; later phases add
     manoeuvres here in priority order (deconflict → defence → manoeuvre → hunt).
